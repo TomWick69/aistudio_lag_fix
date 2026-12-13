@@ -1,0 +1,12 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": { "type": "block" },
+    "condition": {
+      "urlFilter": "CountTokens",
+      "initiatorDomains": ["aistudio.google.com"],
+      "resourceTypes": ["xmlhttprequest", "other"]
+    }
+  }
+]

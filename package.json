@@ -1,0 +1,20 @@
+{
+  "name": "aistudio-lag-fix",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Browser extension that removes typing lag in long Google AI Studio chats.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.2"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node test/e2e.mjs chrome",
+    "test:chrome": "npm run build && node test/e2e.mjs chrome",
+    "test:firefox": "npm run build && node test/e2e.mjs firefox"
+  },
+  "devDependencies": {
+    "puppeteer": "^24.43.1"
+  }
+}

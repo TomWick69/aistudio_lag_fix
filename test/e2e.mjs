@@ -1,0 +1,363 @@
+#!/usr/bin/env node
+// End-to-end tests: loads the built extension into a real browser and drives a
+// mock AI Studio page (test/mock-page.mjs) served at https://aistudio.google.com/.
+//
+//   npm run build
+//   node test/e2e.mjs chrome     # Chrome for Testing (CHROME_PATH, or Puppeteer's own)
+//   node test/e2e.mjs firefox    # Firefox or a fork like Zen (FIREFOX_PATH, or Puppeteer's own)
+//
+// Screenshots go to test/shots/.
+
+import puppeteer from 'puppeteer';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CSP, NATIVE_PLACEHOLDER, mockPage } from './mock-page.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const BROWSER = process.argv[2] === 'firefox' ? 'firefox' : 'chrome';
+const EXT = path.join(ROOT, 'dist', BROWSER);
+const SHOTS = path.join(ROOT, 'test', 'shots');
+const FIREFOX_UUID = '1d6a1f6e-0000-4000-8000-000000000001';
+
+if (!fs.existsSync(path.join(EXT, 'manifest.json'))) {
+  console.error(`No build found at ${EXT}. Run "npm run build" first.`);
+  process.exit(1);
+}
+fs.mkdirSync(SHOTS, { recursive: true });
+
+// ---------------------------------------------------------------- tiny harness
+const results = [];
+const errors = [];
+const check = (name, ok, detail = '') => results.push({ ok: !!ok, name, detail });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const near = (a, b, tol = 1.5) => Math.abs(a - b) <= tol;
+function report() {
+  for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.ok || !r.detail ? '' : '   ' + String(r.detail).slice(0, 300)}`);
+  const failed = results.filter((r) => !r.ok).length;
+  console.log(`\n${results.length - failed}/${results.length} passed (${BROWSER})`);
+  return failed;
+}
+const watchdog = setTimeout(() => { console.log('TIMEOUT'); report(); process.exit(2); }, 180000);
+
+// ---------------------------------------------------------------- browser
+const launchOptions = BROWSER === 'firefox'
+  ? {
+      browser: 'firefox',
+      executablePath: process.env.FIREFOX_PATH || undefined,
+      extraPrefsFirefox: { 'extensions.webextensions.uuids': JSON.stringify({ 'aistudio-lag-fix@local': FIREFOX_UUID }) },
+    }
+  : {
+      executablePath: process.env.CHROME_PATH || undefined,
+      args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`, '--no-first-run'],
+    };
+const browser = await puppeteer.launch({ ...launchOptions, headless: true, defaultViewport: { width: 1280, height: 860 } });
+
+async function chromeExtensionId() {
+  const p = await browser.newPage();
+  await p.goto('chrome://extensions');
+  await sleep(500);
+  const id = await p.evaluate(() => document.querySelector('extensions-manager').shadowRoot
+    .querySelector('extensions-item-list').shadowRoot.querySelector('extensions-item').id);
+  await p.close();
+  return id;
+}
+
+// ---------------------------------------------------------------- page helpers
+async function open(page, variant) {
+  await page.goto(`https://aistudio.google.com/prompts/${variant}`, { waitUntil: 'load' });
+  await page.waitForSelector('#asf-launch', { timeout: 6000 });
+}
+
+const geom = (page) => page.evaluate(() => {
+  const R = (e) => {
+    if (!e) return null;
+    const r = e.getBoundingClientRect();
+    return { left: r.left, top: r.top, width: r.width, height: r.height, bottom: r.bottom, right: r.right, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+  };
+  const root = document.querySelector('#asf-root');
+  const card = document.querySelector('ms-prompt-input-wrapper');
+  const nat = card.querySelector('textarea');
+  const frame = document.querySelector('#asf-frame');
+  const fta = frame.contentDocument.querySelector('textarea');
+  const fr = frame.getBoundingClientRect();
+  const fcs = getComputedStyle(fta), ncs = getComputedStyle(nat);
+  const rcs = getComputedStyle(root), ccs = getComputedStyle(card);
+  const hit = (sel) => {
+    const t = document.querySelector(sel);
+    if (!t) return null;
+    const r = t.getBoundingClientRect();
+    const e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return e === t || t.contains(e) ? 'native' : (e && e.id) || (e && e.tagName);
+  };
+  return {
+    open: !root.hidden,
+    root: R(root), card: R(card), nat: R(nat), run: R(document.querySelector('.run-button')), chip: R(document.querySelector('.chip')),
+    textLeft: [fr.left + parseFloat(fcs.paddingLeft), nat.getBoundingClientRect().left + parseFloat(ncs.paddingLeft)],
+    textTop: [fr.top + parseFloat(fcs.paddingTop), nat.getBoundingClientRect().top + parseFloat(ncs.paddingTop)],
+    font: [`${fcs.fontSize} ${fcs.lineHeight} ${fcs.fontFamily}`, `${ncs.fontSize} ${ncs.lineHeight} ${ncs.fontFamily}`],
+    color: [fcs.color, ncs.color],
+    bg: [rcs.backgroundColor, ccs.backgroundColor],
+    radius: [rcs.borderTopLeftRadius, ccs.borderTopLeftRadius],
+    borderTop: [`${rcs.borderTopWidth} ${rcs.borderTopColor}`, `${ccs.borderTopWidth} ${ccs.borderTopColor}`],
+    borderBottom: rcs.borderBottomStyle,
+    placeholder: fta.placeholder,
+    hit: { plus: hit('#plus'), tools: hit('#tools'), mic: hit('#mic'), run: hit('.run-button') },
+    vh: innerHeight,
+  };
+});
+const fast = (page) => page.evaluate(() => document.querySelector('#asf-frame').contentDocument.querySelector('textarea').value);
+const native = (page) => page.evaluate(() => document.querySelector('ms-prompt-input-wrapper textarea').value);
+const stats = (page) => page.evaluate(() => window.stats);
+const toast = (page) => page.evaluate(() => { const t = document.querySelector('#asf-toast'); return t && !t.hidden ? t.textContent : null; });
+const ctrlEnter = async (page) => { await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control'); };
+const shiftEnter = async (page) => { await page.keyboard.down('Shift'); await page.keyboard.press('Enter'); await page.keyboard.up('Shift'); };
+const shot = (page, name, clip) => page.screenshot({ path: path.join(SHOTS, `${BROWSER}-${name}.png`), ...(clip ? { clip } : {}) });
+
+// ---------------------------------------------------------------- tests
+let exitCode = 0;
+try {
+  const extId = BROWSER === 'firefox' ? await browser.installExtension(EXT) : await chromeExtensionId();
+  check('extension loads', !!extId, extId);
+
+  const page = await browser.newPage();
+  page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.text()); });
+  page.on('pageerror', (e) => errors.push(String(e)));
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    const url = req.url();
+    if (!url.startsWith('https://aistudio.google.com/')) return req.continue();
+    const variant = url.includes('side') ? 'side' : url.includes('chips') ? 'chips' : 'real';
+    req.respond({ status: 200, contentType: 'text/html', headers: { 'content-security-policy': CSP }, body: mockPage(variant) });
+  });
+
+  // ---- Page performance CSS ----
+  await open(page, 'real');
+  const cv = await page.evaluate(() => [document.documentElement.hasAttribute('data-asf-cv-off'), getComputedStyle(document.querySelector('ms-chat-turn')).contentVisibility]);
+  check('off-screen turns skip rendering by default', !cv[0] && cv[1] === 'auto', JSON.stringify(cv));
+  await shot(page, '1-native', { x: 0, y: 600, width: 1280, height: 260 });
+
+  // ---- Opening and matching AI Studio's box ----
+  await page.click('ms-prompt-input-wrapper textarea');
+  await sleep(250);
+  let g = await geom(page);
+  await shot(page, '2-fast-box');
+  check('clicking AI Studio\'s box opens the fast box', g.open);
+  check('covers exactly the text area', near(g.root.left, g.card.left) && near(g.root.width, g.card.width) && near(g.root.top, g.card.top) && near(g.root.bottom, g.nat.bottom), JSON.stringify({ root: g.root, card: g.card }));
+  check('AI Studio\'s toolbar stays visible', g.hit.plus === 'native' && g.hit.tools === 'native' && g.hit.mic === 'native' && ['native', 'asf-catch'].includes(g.hit.run), JSON.stringify(g.hit));
+  check('text starts where AI Studio\'s text starts', near(g.textLeft[0], g.textLeft[1], 2) && near(g.textTop[0], g.textTop[1], 2), JSON.stringify([g.textLeft, g.textTop]));
+  check('same font, color and background', g.font[0] === g.font[1] && g.color[0] === g.color[1] && g.bg[0] === g.bg[1], JSON.stringify([g.font, g.color, g.bg]));
+  check('same top corners and border, no bottom border', g.radius[0] === g.radius[1] && g.borderTop[0] === g.borderTop[1] && g.borderBottom === 'none', JSON.stringify([g.radius, g.borderTop, g.borderBottom]));
+  check('placeholder says it is the fast compose box', g.placeholder.includes('Fast compose') && g.placeholder.includes(NATIVE_PLACEHOLDER), g.placeholder);
+
+  await page.click('#plus');
+  await page.click('#tools');
+  const tb = await stats(page);
+  check('+ and Tools still work while it\'s open', tb.plus === 1 && tb.tools === 1, JSON.stringify([tb.plus, tb.tools]));
+
+  // ---- Typing ----
+  await page.click('#asf-root');
+  await page.keyboard.type('Hello from the fast box', { delay: 5 });
+  let st = await stats(page);
+  check('AI Studio sees no key or input events while typing', st.pageKeydowns === 0 && st.inputEvents === 0, JSON.stringify(st));
+  for (let i = 2; i <= 11; i++) { await shiftEnter(page); await page.keyboard.type(`line ${i}`); }
+  await sleep(250);
+  g = await geom(page);
+  await shot(page, '3-grown', { x: 0, y: 380, width: 1280, height: 480 });
+  check('grows upward; bottom stays on the text area', near(g.root.bottom, g.nat.bottom) && g.root.top < g.card.top - 100 && near(g.root.width, g.card.width), JSON.stringify({ top: g.root.top, cardTop: g.card.top }));
+  check('toolbar still visible while grown', g.hit.plus === 'native' && g.hit.tools === 'native', JSON.stringify(g.hit));
+  check('AI Studio\'s Run is wired to the fast box', g.hit.run === 'asf-catch', g.hit.run);
+
+  // Deleting text shrinks the box again (full re-measure after non-insert edits).
+  const grownH = g.root.height;
+  for (let i = 0; i < 25; i++) await page.keyboard.press('Backspace');
+  await sleep(250);
+  g = await geom(page);
+  check('deleting lines shrinks the box', g.root.height < grownH - 50, JSON.stringify({ before: grownH, after: g.root.height }));
+  for (let i = 9; i <= 11; i++) { await shiftEnter(page); await page.keyboard.type(`line ${i}`); }
+
+  // ---- Sending ----
+  await sleep(150);
+  g = await geom(page);
+  await page.mouse.click(g.run.cx, g.run.cy);
+  await sleep(900);
+  st = await stats(page);
+  g = await geom(page);
+  check('AI Studio\'s Run button sends the fast box\'s text', st.sent.length === 1 && st.sent[0].startsWith('Hello from the fast box\nline 2') && st.sent[0].endsWith('line 11'), JSON.stringify(st.sent).slice(0, 120));
+  check('box shrinks back and clears after sending', near(g.root.top, g.card.top) && (await fast(page)) === '', JSON.stringify({ top: g.root.top, cardTop: g.card.top }));
+
+  await page.click('#asf-root');
+  await page.keyboard.type('via ctrl enter');
+  await ctrlEnter(page);
+  await sleep(900);
+  check('Ctrl+Enter sends', (await stats(page)).sent[1] === 'via ctrl enter');
+
+  // ---- Select-all + replace shrinks too ----
+  await page.click('#asf-root');
+  for (let i = 0; i < 8; i++) { await page.keyboard.type(`row ${i}`); await shiftEnter(page); }
+  await sleep(200);
+  const tallH = (await geom(page)).root.height;
+  await page.keyboard.down('Control'); await page.keyboard.press('KeyA'); await page.keyboard.up('Control');
+  await page.keyboard.type('x');
+  await sleep(250);
+  g = await geom(page);
+  check('replacing a selection shrinks the box', g.root.height < tallH - 50 && near(g.root.top, g.card.top), JSON.stringify({ before: tallH, after: g.root.height }));
+  await page.keyboard.press('Backspace');
+
+  // ---- Text AI Studio puts in its own box (e.g. dictation) ----
+  await page.evaluate(() => { document.querySelector('ms-prompt-input-wrapper textarea').value = 'dictated words'; });
+  await sleep(1600);
+  check('text put in AI Studio\'s box moves into the fast box', (await fast(page)) === 'dictated words' && (await native(page)) === '', JSON.stringify([await fast(page), await native(page)]));
+
+  // ---- Model still responding ----
+  await page.evaluate(() => { const b = document.querySelector('.run-button'); b.textContent = 'Stop'; b.setAttribute('aria-label', 'Stop'); b.disabled = false; });
+  await page.click('#asf-root');
+  await ctrlEnter(page);
+  await sleep(500);
+  st = await stats(page);
+  check('while the model responds: keeps text, never presses Stop', !st.stopped && (await native(page)) === '' && (await fast(page)) === 'dictated words' && /still responding/.test(await toast(page)), JSON.stringify({ stopped: st.stopped, toast: await toast(page) }));
+  await page.evaluate(() => { const b = document.querySelector('.run-button'); b.textContent = 'Run Ctrl ↵'; b.setAttribute('aria-label', 'Run'); });
+
+  // ---- ⋯ menu ----
+  g = await geom(page);
+  await page.mouse.move(g.root.cx, g.root.cy);
+  await sleep(250);
+  await page.click('#asf-root .asf-more');
+  await sleep(150);
+  await shot(page, '4-menu', { x: 0, y: 560, width: 1280, height: 300 });
+  const items = await page.$$eval('#asf-menu .asf-item', (b) => b.map((x) => x.textContent));
+  check('⋯ menu opens', items.length === 3, JSON.stringify(items));
+  await page.keyboard.press('Escape');
+
+  // ---- Resize by dragging; persists; double-click resets ----
+  g = await geom(page);
+  const gx = g.root.cx, gy = g.root.top + 2;
+  await page.mouse.move(gx, gy);
+  await page.mouse.down();
+  for (let i = 1; i <= 6; i++) await page.mouse.move(gx, gy - i * 20);
+  await page.mouse.up();
+  await sleep(400);
+  const dragged = await geom(page);
+  check('dragging the top edge resizes', near(dragged.root.height, g.root.height + 120, 3) && near(dragged.root.bottom, g.root.bottom), JSON.stringify([g.root.height, dragged.root.height]));
+
+  // Esc, reload, Alt+Q: draft and size are restored.
+  await page.click('#asf-root');
+  await page.keyboard.press('Escape');
+  await sleep(700);
+  await page.reload({ waitUntil: 'load' });
+  await page.waitForSelector('#asf-launch');
+  await page.keyboard.down('Alt'); await page.keyboard.press('KeyQ'); await page.keyboard.up('Alt');
+  await sleep(300);
+  g = await geom(page);
+  check('Alt+Q opens it; draft survives a reload', g.open && (await fast(page)) === 'dictated words', JSON.stringify(await fast(page)));
+  check('dragged size survives a reload', near(g.root.height, dragged.root.height, 3), JSON.stringify([dragged.root.height, g.root.height]));
+  await page.mouse.click(g.root.cx, g.root.top + 2, { count: 2, delay: 30 });
+  await sleep(400);
+  g = await geom(page);
+  check('double-clicking the edge resets the size', near(g.root.top, g.card.top) && near(g.root.bottom, g.nat.bottom), JSON.stringify([g.root.top, g.card.top]));
+
+  // ---- AI Studio auto-focuses its own box, then you type ----
+  await page.keyboard.press('Escape');
+  await sleep(150);
+  await page.evaluate(() => { window.stats.pageKeydowns = 0; document.querySelector('ms-prompt-input-wrapper textarea').focus(); });
+  await page.keyboard.type(' and more', { delay: 10 });
+  await sleep(150);
+  check('typing in an auto-focused AI Studio box goes to the fast box', (await fast(page)) === 'dictated words and more' && (await native(page)) === '' && (await stats(page)).pageKeydowns === 0, JSON.stringify([await fast(page), await native(page), (await stats(page)).pageKeydowns]));
+
+  // ---- Settings popup (Chrome only: Firefox automation can't open extension pages) ----
+  if (BROWSER === 'chrome') {
+    const popup = await browser.newPage();
+    await popup.goto(`chrome-extension://${extId}/popup.html`);
+    await sleep(300);
+    await shot(popup, '5-popup');
+    const set = (id, v) => popup.evaluate((id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }, id, v);
+    const toggle = (id) => popup.evaluate((id) => { const e = document.getElementById(id); e.click(); }, id);
+
+    await set('boxWidth', 80);
+    await set('boxFont', 20);
+    await sleep(300);
+    await page.bringToFront();
+    await sleep(400);
+    g = await geom(page);
+    check('popup: width 80%, centered; text 20px', near(g.root.width, g.card.width * 0.8, 2) && near(g.root.cx, g.card.cx, 2) && g.font[0].startsWith('20px'), JSON.stringify([g.root.width, g.card.width, g.font[0]]));
+    await popup.bringToFront();
+    await popup.click('#resetSize');
+    await sleep(300);
+    await page.bringToFront();
+    await sleep(400);
+    g = await geom(page);
+    check('popup: Reset size', near(g.root.width, g.card.width) && g.font[0] === g.font[1], JSON.stringify([g.root.width, g.font]));
+
+    await popup.bringToFront();
+    await toggle('hideOld');
+    await sleep(300);
+    await page.bringToFront();
+    await sleep(1500);
+    const hidden = await page.evaluate(() => {
+      const all = [...document.querySelectorAll('ms-chat-turn')];
+      const pill = document.querySelector('#asf-pill');
+      return { shown: all.filter((t) => getComputedStyle(t).display !== 'none').length, total: all.length, pill: pill && !pill.hidden ? pill.textContent : null };
+    });
+    check('popup: Hide older turns keeps the last 12', hidden.shown === 12 && !!hidden.pill, JSON.stringify(hidden));
+    await popup.bringToFront();
+    await toggle('hideOld');
+    await sleep(300);
+    await page.bringToFront();
+    await sleep(1500);
+    const unhidden = await page.evaluate(() => [...document.querySelectorAll('ms-chat-turn')].filter((t) => getComputedStyle(t).display !== 'none').length);
+    check('popup: turning it off shows all turns again', unhidden === 40, unhidden);
+
+    await popup.bringToFront();
+    await toggle('skipOffscreen');
+    await sleep(300);
+    const cvOff = await page.evaluate(() => [document.documentElement.hasAttribute('data-asf-cv-off'), getComputedStyle(document.querySelector('ms-chat-turn')).contentVisibility]);
+    check('popup: off-screen skipping can be turned off', cvOff[0] && cvOff[1] === 'visible', JSON.stringify(cvOff));
+    await toggle('skipOffscreen');
+
+    await toggle('blockCount');
+    await sleep(300);
+    const rulesets = await popup.evaluate(() => new Promise((r) => chrome.declarativeNetRequest.getEnabledRulesets(r)));
+    check('popup: token-count blocking toggles', rulesets.includes('block_counttokens'), JSON.stringify(rulesets));
+    await toggle('blockCount');
+    await popup.close();
+    await page.bringToFront();
+  }
+
+  // ---- Run beside the text ----
+  await open(page, 'side');
+  await page.click('ms-prompt-input-wrapper textarea');
+  await sleep(250);
+  g = await geom(page);
+  await shot(page, '6-side', { x: 0, y: 660, width: 1280, height: 200 });
+  check('side layout: stops before the Run button', g.root.right <= g.run.left + 0.5 && g.hit.run === 'native', JSON.stringify([g.root.right, g.run.left, g.hit.run]));
+  await page.keyboard.down('Control'); await page.keyboard.press('KeyA'); await page.keyboard.up('Control');
+  await page.keyboard.type('side run');
+  await sleep(200);
+  g = await geom(page);
+  await page.mouse.click(g.run.cx, g.run.cy);
+  await sleep(900);
+  check('side layout: Run sends', (await stats(page)).sent[0] === 'side run', JSON.stringify((await stats(page)).sent));
+
+  // ---- Attachment chip above the text ----
+  await open(page, 'chips');
+  await page.click('ms-prompt-input-wrapper textarea');
+  await sleep(250);
+  g = await geom(page);
+  await shot(page, '7-chips', { x: 0, y: 600, width: 1280, height: 260 });
+  check('chip layout: the attachment chip stays visible', g.root.top >= g.chip.bottom - 0.5, JSON.stringify([g.root.top, g.chip.bottom]));
+
+  await page.keyboard.press('Escape');
+  await sleep(150);
+  check('Esc hides the fast box', !(await geom(page)).open);
+
+  const relevant = errors.filter((e) => !/favicon/i.test(e));
+  check('no console errors or CSP / Trusted Types violations', relevant.length === 0, relevant.join(' | '));
+} catch (e) {
+  check('test run finished', false, e.stack);
+  if (errors.length) console.log('Console errors:', errors);
+} finally {
+  clearTimeout(watchdog);
+  exitCode = report() ? 1 : 0;
+  await browser.close().catch(() => {});
+  process.exit(exitCode);
+}

@@ -1,0 +1,60 @@
+// A stand-in for an AI Studio chat page, served at https://aistudio.google.com/
+// by request interception so the extension's content script runs on it.
+//
+// Layouts:
+//   real  — like AI Studio today: text area on top, toolbar (+, Tools, mic, Run) below
+//   side  — Run button beside the text area
+//   chips — an attachment chip above the text area
+//
+// The page uses a strict CSP with Trusted Types, like the real site, and records
+// what it sees in window.stats.
+
+export const CSP = "script-src 'nonce-n0nce'; style-src 'nonce-n0nce'; require-trusted-types-for 'script'; object-src 'none'";
+
+export const NATIVE_PLACEHOLDER = 'Start typing a prompt to see what our models can do';
+
+export function mockPage(variant = 'real', turnCount = 40) {
+  const turns = Array.from({ length: turnCount }, (_, i) =>
+    `<ms-chat-turn><div class="turn"><b>${i % 2 ? 'Model' : 'User'}</b> ${'lorem ipsum dolor sit amet '.repeat(30)}</div></ms-chat-turn>`).join('');
+  const run = '<ms-run-button><button aria-label="Run" class="run-button" disabled>Run Ctrl ↵</button></ms-run-button>';
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Mock AI Studio</title>
+<style nonce="n0nce">
+  body{background:#1b1b1b;color:#e3e3e3;margin:0;font-family:Inter,Arial,sans-serif}
+  app-root{display:flex;flex-direction:column;height:100vh}
+  ms-autoscroll-container{flex:1;overflow:auto;padding:16px 20%}
+  ms-chat-turn{display:block;padding:8px 0}
+  footer{padding:10px 20% 18px}
+  ms-prompt-input-wrapper{display:block;background:#262626;border:1px solid #333;border-radius:16px;padding:12px 10px 8px 12px}
+  .row{display:flex;align-items:flex-end;gap:8px}
+  textarea{flex:1;width:100%;display:block;background:transparent;border:0;outline:0;color:#e3e3e3;font:15px/22px Inter,Arial,sans-serif;resize:none;padding:2px 4px;height:48px;box-sizing:border-box}
+  textarea::placeholder{color:#8a8a8a}
+  .toolbar{display:flex;align-items:center;gap:8px;margin-top:8px}
+  .toolbar .sp{flex:1}
+  .ib{width:34px;height:34px;border-radius:50%;border:1px solid #3a3a3a;background:#2c2c2c;color:#ddd;font:16px Arial}
+  .tools{height:34px;border-radius:17px;border:0;background:#333;color:#eee;padding:0 14px;font:600 14px Arial}
+  .run-button{height:34px;border-radius:17px;border:1px solid #3a3a3a;background:#2c2c2c;color:#ddd;padding:0 14px;font:14px Arial}
+  .run-button[disabled]{color:#777}
+  .chip{display:inline-block;background:#333;border-radius:8px;padding:4px 10px;margin:0 0 8px 4px;font:13px Arial}
+</style></head>
+<body><app-root><ms-autoscroll-container>${turns}</ms-autoscroll-container>
+<footer><ms-prompt-input-wrapper>
+  ${variant === 'chips' ? '<div class="chip">report.pdf ✕</div>' : ''}
+  <div class="row"><textarea aria-label="Type something" placeholder="${NATIVE_PLACEHOLDER}"></textarea>${variant === 'side' ? run : ''}</div>
+  ${variant === 'side' ? '' : `<div class="toolbar"><button class="ib" id="plus" aria-label="Insert assets">+</button><button class="ib" aria-label="Toggle">◌</button>
+    <button class="tools" id="tools">Tools</button><span class="sp"></span><button class="ib" id="mic" aria-label="Dictate">🎤</button>${run}</div>`}
+</ms-prompt-input-wrapper></footer></app-root>
+<script nonce="n0nce">
+  window.stats = { pageKeydowns: 0, inputEvents: 0, sent: [], plus: 0, tools: 0 };
+  document.addEventListener('keydown', () => stats.pageKeydowns++, true);
+  const ta = document.querySelector('ms-prompt-input-wrapper textarea');
+  const run = document.querySelector('.run-button');
+  ta.addEventListener('input', () => { stats.inputEvents++; setTimeout(() => { run.disabled = !ta.value.trim(); }, 50); });
+  document.getElementById('plus')?.addEventListener('click', () => stats.plus++);
+  document.getElementById('tools')?.addEventListener('click', () => stats.tools++);
+  run.addEventListener('click', () => {
+    if (run.textContent === 'Stop') { stats.stopped = true; return; }
+    stats.sent.push(ta.value);
+    ta.value = ''; run.disabled = true;
+  });
+</script></body></html>`;
+}

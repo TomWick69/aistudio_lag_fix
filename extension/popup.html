@@ -1,0 +1,76 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AI Studio Lag Fix</title>
+<style>
+  :root { color-scheme: light dark; --fg:#1f1f1f; --muted:#5f6368; --bg:#fff; --line:#e0e0e0; --accent:#1a73e8; }
+  @media (prefers-color-scheme: dark) { :root { --fg:#e3e3e3; --muted:#9aa0a6; --bg:#202124; --line:#3c4043; --accent:#8ab4f8; } }
+  body { margin:0; width:340px; padding:14px 16px; font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--fg); background:var(--bg); }
+  h1 { font-size:15px; margin:0 0 10px; display:flex; align-items:center; gap:8px; }
+  h1 img { width:20px; height:20px; }
+  h1 #version { margin-left:auto; font-weight:400; font-size:11px; color:var(--muted); }
+  section { border-top:1px solid var(--line); padding:10px 0; }
+  label.row { display:flex; gap:8px; align-items:flex-start; margin:6px 0; cursor:pointer; }
+  label.row input[type=checkbox] { margin-top:2px; accent-color:var(--accent); }
+  .hint { color:var(--muted); font-size:12px; }
+  .sub { margin-left:24px; display:flex; gap:8px; align-items:center; margin-top:4px; }
+  select, input[type=number] { font:inherit; color:inherit; background:transparent; border:1px solid var(--line); border-radius:6px; padding:2px 4px; }
+  input[type=number] { width:56px; }
+  #diag { white-space:pre-wrap; font:12px/1.5 ui-monospace,Consolas,monospace; color:var(--muted); margin:0; }
+  .slider { display:grid; grid-template-columns:78px 1fr 92px; gap:8px; align-items:center; margin:6px 0; }
+  .slider input { width:100%; accent-color:var(--accent); margin:0; }
+  .slider output { color:var(--muted); font-size:12px; text-align:right; }
+  #resetSize { font:inherit; font-size:12px; color:inherit; background:transparent; border:1px solid var(--line); border-radius:6px; padding:3px 10px; cursor:pointer; margin-top:4px; }
+  #resetSize:hover { border-color:var(--accent); }
+  kbd { font:11px ui-monospace,Consolas,monospace; border:1px solid var(--line); border-radius:4px; padding:0 4px; }
+</style>
+</head>
+<body>
+  <h1><img src="icons/icon-32.png" alt="">AI Studio Lag Fix<span id="version"></span></h1>
+
+  <section>
+    <label class="row"><input type="checkbox" id="composer">
+      <span><b>Fast compose box</b><br><span class="hint">Lag-free typing over AI Studio's text area. Send with AI Studio's Run button or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>. Toggle with <kbd>Alt</kbd>+<kbd>Q</kbd> or the ✎ button.</span></span></label>
+    <div class="sub">
+      <span>Open it when I click AI Studio's box:</span>
+      <select id="redirect">
+        <option value="long">in long chats</option>
+        <option value="always">always</option>
+        <option value="off">never</option>
+      </select>
+    </div>
+    <div class="sub hint">A chat counts as long at <input type="number" id="longTurns" min="1" max="500"> turns or more.</div>
+  </section>
+
+  <section>
+    <b>Box size</b>
+    <div class="hint">By default the box covers AI Studio's text area exactly. You can also drag its top edge; double-click the edge to reset.</div>
+    <div class="slider"><label for="boxWidth">Width</label><input type="range" id="boxWidth" min="60" max="160" step="5"><output id="boxWidthOut"></output></div>
+    <div class="slider"><label for="boxHeight">Height</label><input type="range" id="boxHeight" min="30" max="700" step="10"><output id="boxHeightOut"></output></div>
+    <div class="slider"><label for="boxMaxHeight">Max height</label><input type="range" id="boxMaxHeight" min="20" max="85" step="5"><output id="boxMaxHeightOut"></output></div>
+    <div class="slider"><label for="boxFont">Text size</label><input type="range" id="boxFont" min="10" max="24" step="1"><output id="boxFontOut"></output></div>
+    <button type="button" id="resetSize">Reset size</button>
+  </section>
+
+  <section>
+    <label class="row"><input type="checkbox" id="skipOffscreen">
+      <span><b>Skip rendering off-screen turns</b><br><span class="hint">Uses CSS content-visibility. Cuts layout cost a lot, and turns stay searchable with Ctrl+F.</span></span></label>
+    <label class="row"><input type="checkbox" id="hideOld">
+      <span><b>Hide older turns</b><br><span class="hint">Keeps them in the chat and the model's context, just not on screen.</span></span></label>
+    <div class="sub hint">Show the last <input type="number" id="keepTurns" min="1" max="500"> turns</div>
+  </section>
+
+  <section>
+    <label class="row"><input type="checkbox" id="blockCount">
+      <span><b>Block live token counting</b><br><span class="hint">Stops the CountTokens requests that re-send the whole chat while you type in AI Studio's own box. The token counter will go stale. Rarely needed with the fast box.</span></span></label>
+  </section>
+
+  <section>
+    <b>This tab</b>
+    <pre id="diag">…</pre>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>

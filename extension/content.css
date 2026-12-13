@@ -1,0 +1,276 @@
+/*
+ * AI Studio Lag Fix: styles
+ * Injected by the browser before the page renders. Everything here is scoped
+ * to ms-chat-turn or to our own #asf-* elements.
+ */
+
+/* ---------- Page performance ---------- */
+
+/* Skip style, layout and paint for chat turns that are off-screen. Active from the
+   first paint, which also speeds up opening huge chats. The browser remembers each
+   turn's real size after it renders once ("auto"), so scrolling stays stable.
+   Turns stay in the page, so Ctrl+F still finds them.
+   The setting "Skip rendering off-screen turns" sets data-asf-cv-off to turn it off. */
+html:not([data-asf-cv-off]) ms-chat-turn {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 400px;
+}
+
+/* Optional: take older turns out of rendering entirely. */
+html[data-asf-hide] ms-chat-turn[data-asf-old] {
+  display: none !important;
+}
+
+/* ---------- Shared ---------- */
+
+#asf-root,
+#asf-menu,
+#asf-toast,
+#asf-launch,
+#asf-pill {
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  color: var(--asf-fg, #e3e3e3);
+  box-sizing: border-box;
+}
+
+#asf-root[hidden],
+#asf-menu[hidden],
+#asf-toast[hidden],
+#asf-catch[hidden],
+#asf-launch[hidden],
+#asf-pill[hidden] {
+  display: none !important;
+}
+
+#asf-root button,
+#asf-menu button,
+#asf-launch,
+#asf-pill {
+  all: unset;
+  box-sizing: border-box;
+  cursor: pointer;
+  font: inherit;
+  white-space: nowrap;
+}
+
+#asf-root button:focus-visible,
+#asf-menu button:focus-visible,
+#asf-launch:focus-visible,
+#asf-pill:focus-visible {
+  outline: 2px solid var(--asf-accent, #8ab4f8);
+  outline-offset: 2px;
+}
+
+/* ---------- Fast compose box (covers the text area of AI Studio's input box) ---------- */
+
+#asf-root {
+  position: fixed;
+  /* left, top, width, height and per-side borders are set by content.js */
+  left: 50%;
+  top: 70%;
+  width: 600px;
+  height: 56px;
+  z-index: 990; /* below AI Studio's menus and dialogs (1000), above the page */
+  background: var(--asf-bg, #1e1f20);
+  overflow: hidden;
+  contain: layout style paint;
+}
+
+/* AI Studio's box wasn't found: float as a card at the bottom of the window */
+#asf-root[data-floating] {
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.3);
+}
+
+#asf-frame {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+}
+
+/* Top-edge resize handle */
+#asf-root .asf-grip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1;
+  height: 7px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+#asf-root .asf-grip::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  width: 36px;
+  height: 3px;
+  margin-left: -18px;
+  border-radius: 3px;
+  background: var(--asf-fg, #e3e3e3);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+#asf-root .asf-grip:hover::after,
+#asf-root[data-resizing] .asf-grip::after {
+  opacity: 0.35;
+}
+
+/* ⋯ options: top-right corner, shown on hover */
+#asf-root .asf-more {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--asf-muted, rgba(255, 255, 255, 0.62));
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+#asf-root:hover .asf-more,
+#asf-root .asf-more:focus-visible {
+  opacity: 1;
+}
+
+#asf-root .asf-more:hover {
+  background: var(--asf-hover, rgba(255, 255, 255, 0.08));
+}
+
+/* Fallback send button: only when AI Studio's Run button can't be found */
+#asf-root .asf-send {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--asf-accent, #8ab4f8);
+  color: var(--asf-accentFg, #0b1d3a);
+}
+
+#asf-root[data-nosend] .asf-send {
+  display: flex;
+}
+
+#asf-root[data-nosend] .asf-more {
+  top: auto;
+  right: 44px;
+  bottom: 13px;
+}
+
+/* Click layer over AI Studio's Run button: sends the fast box's text */
+#asf-catch {
+  position: fixed;
+  z-index: 991;
+  cursor: pointer;
+  background: transparent;
+  border-radius: 999px;
+}
+
+/* ---------- ⋯ menu ---------- */
+
+#asf-menu {
+  position: fixed;
+  z-index: 2147483000;
+  min-width: 220px;
+  padding: 6px;
+  background: var(--asf-menuBg, #1e1f20);
+  border: var(--asf-border, 1px solid rgba(255, 255, 255, 0.12));
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+}
+
+#asf-menu .asf-info {
+  padding: 4px 10px 6px;
+  font-size: 12px;
+  color: var(--asf-muted, rgba(255, 255, 255, 0.62));
+}
+
+#asf-menu .asf-item {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 6px;
+}
+
+#asf-menu .asf-item:hover {
+  background: var(--asf-hover, rgba(255, 255, 255, 0.08));
+}
+
+/* ---------- Status toast (just above the box) ---------- */
+
+#asf-toast {
+  position: fixed;
+  z-index: 2147483000;
+  max-width: min(520px, calc(100vw - 32px));
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: var(--asf-bg, #1e1f20);
+  border: var(--asf-border, 1px solid rgba(255, 255, 255, 0.12));
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+#asf-toast[data-warn] {
+  color: var(--asf-warn, #f28b82);
+}
+
+/* ---------- ✎ launcher and hidden-turns pill ---------- */
+
+#asf-launch {
+  position: fixed;
+  right: 10px;
+  bottom: 150px;
+  z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--asf-bg, #2d2f33);
+  border: 1px solid var(--asf-border, #3c4043);
+  font-size: 16px;
+  opacity: 0.7;
+}
+
+#asf-pill {
+  position: fixed;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483000;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: var(--asf-bg, #2d2f33);
+  border: 1px solid var(--asf-border, #3c4043);
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+#asf-launch:hover,
+#asf-pill:hover {
+  opacity: 1;
+}
