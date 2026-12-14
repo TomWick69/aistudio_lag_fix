@@ -32,14 +32,20 @@ function listFiles(dir, base = dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
     const full = path.join(dir, d.name);
     if (d.name.startsWith('.') || d.name.startsWith('_')) return []; // dotfiles; "_" names are reserved by Chrome
+    if (d.name.endsWith('.svg')) return []; // icon source; the extension uses the PNGs
     return d.isDirectory() ? listFiles(full, base) : [path.relative(base, full).split(path.sep).join('/')];
   }).sort();
 }
 
+// Each browser gets only the manifest keys it uses, so neither shows warnings.
 const targets = {
-  // Chromium ignores browser_specific_settings but warns about it, so drop it.
-  chrome: (m) => { const { browser_specific_settings, ...rest } = m; return rest; },
-  firefox: (m) => m,
+  // Chromium: no browser_specific_settings; the background runs as a service worker.
+  chrome: (m) => {
+    const { browser_specific_settings, ...rest } = m;
+    return { ...rest, background: { service_worker: m.background.service_worker } };
+  },
+  // Firefox: the background runs as an event page from `scripts`.
+  firefox: (m) => ({ ...m, background: { scripts: m.background.scripts } }),
 };
 
 // Minimal ZIP writer (deflate, no zip64): enough for a small extension package.

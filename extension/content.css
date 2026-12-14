@@ -1,7 +1,8 @@
 /*
  * AI Studio Lag Fix: styles
- * Injected by the browser before the page renders. Everything here is scoped
- * to chat turns or to our own #asf-* elements.
+ * Injected at document_start (its own content_scripts entry in manifest.json),
+ * so it applies from the first paint. Everything here is scoped to chat turns,
+ * AI Studio's covered prompt box, or our own #asf-* elements.
  */
 
 /* ---------- Page performance ---------- */
@@ -25,13 +26,20 @@ html[data-asf-hide] [data-asf-turn][data-asf-old] {
   display: none !important;
 }
 
+/* While the fast box covers AI Studio's box, AI Studio's placeholder is hidden,
+   so it can't show around the edges of a narrower fast box. */
+[data-asf-covered]::placeholder {
+  color: transparent !important;
+}
+
 /* ---------- Shared ---------- */
 
 #asf-root,
 #asf-menu,
 #asf-toast,
 #asf-launch,
-#asf-pill {
+#asf-pill,
+#asf-chiptab {
   font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   color: var(--asf-fg, #e3e3e3);
   box-sizing: border-box;
@@ -42,14 +50,16 @@ html[data-asf-hide] [data-asf-turn][data-asf-old] {
 #asf-toast[hidden],
 #asf-catch[hidden],
 #asf-launch[hidden],
-#asf-pill[hidden] {
+#asf-pill[hidden],
+#asf-chiptab[hidden] {
   display: none !important;
 }
 
 #asf-root button,
 #asf-menu button,
 #asf-launch,
-#asf-pill {
+#asf-pill,
+#asf-chiptab {
   all: unset;
   box-sizing: border-box;
   cursor: pointer;
@@ -60,7 +70,8 @@ html[data-asf-hide] [data-asf-turn][data-asf-old] {
 #asf-root button:focus-visible,
 #asf-menu button:focus-visible,
 #asf-launch:focus-visible,
-#asf-pill:focus-visible {
+#asf-pill:focus-visible,
+#asf-chiptab:focus-visible {
   outline: 2px solid var(--asf-accent, #8ab4f8);
   outline-offset: 2px;
 }
@@ -78,6 +89,13 @@ html[data-asf-hide] [data-asf-turn][data-asf-old] {
   background: var(--asf-bg, #1e1f20);
   overflow: hidden;
   contain: layout style paint;
+}
+
+/* While files are dragged over it, the box lets the pointer through, so the
+   drop reaches AI Studio as if the box weren't there. */
+#asf-root[data-drag-through],
+#asf-catch[data-drag-through] {
+  pointer-events: none !important;
 }
 
 /* AI Studio's box wasn't found: float as a card at the bottom of the window */
@@ -194,9 +212,10 @@ html[data-asf-hide] [data-asf-turn][data-asf-old] {
 
 /* ---------- ⋯ menu ---------- */
 
+/* Menu and toast: above the fast box (990), below AI Studio's dialogs and menus (1000). */
 #asf-menu {
   position: fixed;
-  z-index: 2147483000;
+  z-index: 995;
   min-width: 220px;
   padding: 6px;
   background: var(--asf-menuBg, #1e1f20);
@@ -226,7 +245,7 @@ html[data-asf-hide] [data-asf-turn][data-asf-old] {
 
 #asf-toast {
   position: fixed;
-  z-index: 2147483000;
+  z-index: 995;
   max-width: min(520px, calc(100vw - 32px));
   padding: 6px 12px;
   border-radius: 8px;
@@ -241,13 +260,33 @@ html[data-asf-hide] [data-asf-turn][data-asf-old] {
   color: var(--asf-warn, #f28b82);
 }
 
+/* ---------- "Attachments hidden" tab, above the grown box ---------- */
+
+#asf-chiptab {
+  position: fixed;
+  z-index: 992;
+  padding: 2px 10px;
+  border-radius: 8px 8px 0 0;
+  background: var(--asf-bg, #1e1f20);
+  border: var(--asf-border, 1px solid rgba(255, 255, 255, 0.12));
+  border-bottom: none;
+  font-size: 12px;
+  color: var(--asf-muted, rgba(255, 255, 255, 0.62));
+  cursor: pointer;
+}
+
+#asf-chiptab:hover {
+  color: var(--asf-fg, #e3e3e3);
+}
+
 /* ---------- ✎ launcher and hidden-turns pill ---------- */
+/* Below AI Studio's dialogs and menus (z-index 1000), so they never cover them. */
 
 #asf-launch {
   position: fixed;
   right: 10px;
   bottom: 150px;
-  z-index: 2147483000;
+  z-index: 999;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -255,7 +294,7 @@ html[data-asf-hide] [data-asf-turn][data-asf-old] {
   height: 34px;
   border-radius: 50%;
   background: var(--asf-bg, #2d2f33);
-  border: 1px solid var(--asf-border, #3c4043);
+  border: 1px solid var(--asf-line, #3c4043);
   font-size: 16px;
   opacity: 0.7;
 }
@@ -265,11 +304,11 @@ html[data-asf-hide] [data-asf-turn][data-asf-old] {
   top: 72px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 2147483000;
+  z-index: 999;
   padding: 4px 12px;
   border-radius: 999px;
   background: var(--asf-bg, #2d2f33);
-  border: 1px solid var(--asf-border, #3c4043);
+  border: 1px solid var(--asf-line, #3c4043);
   font-size: 12px;
   opacity: 0.85;
 }

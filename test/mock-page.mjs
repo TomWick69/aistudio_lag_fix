@@ -8,6 +8,9 @@
 //   renamed — AI Studio after a redesign, in German: turns are <ms-chat-message>,
 //             Run has no class and reads "Ausführen", Stop reads "Anhalten"
 //   tinted — the input card has a semi-transparent background
+//   oklch — the input card's background is an oklch() color
+//   centered — the input card has a fixed width, centered in its column
+//   library — not a chat: a list of saved prompts, no prompt box
 //
 // The page uses a strict CSP with Trusted Types, like the real site, and records
 // what it sees in window.stats.
@@ -20,13 +23,14 @@ export const RUN_LABEL = { idle: 'Run Ctrl ↵', busy: 'Stop' };
 export const RUN_LABEL_DE = { idle: 'Ausführen Strg ↵', busy: 'Anhalten' };
 
 export function mockPage(variant = 'real', turnCount = 40) {
+  if (variant === 'library') return libraryPage();
   const de = variant === 'renamed';
   const turnTag = de ? 'ms-chat-message' : 'ms-chat-turn';
   const L = de ? RUN_LABEL_DE : RUN_LABEL;
   const turns = Array.from({ length: turnCount }, (_, i) =>
     `<${turnTag}><div class="turn"><b>${i % 2 ? 'Model' : 'User'}</b> ${'lorem ipsum dolor sit amet '.repeat(30)}</div></${turnTag}>`).join('');
   const run = `<ms-run-button><button aria-label="${L.idle.split(' ')[0]}"${de ? '' : ' class="run-button"'} disabled>${L.idle}</button></ms-run-button>`;
-  const cardBg = variant === 'tinted' ? 'rgba(255,255,255,0.06)' : '#262626';
+  const cardBg = variant === 'tinted' ? 'rgba(255,255,255,0.06)' : variant === 'oklch' ? 'oklch(0.3 0 0)' : '#262626';
   return `<!doctype html><html><head><meta charset="utf-8"><title>Mock AI Studio</title>
 <style nonce="n0nce">
   body{background:#1b1b1b;color:#e3e3e3;margin:0;font-family:Inter,Arial,sans-serif}
@@ -45,6 +49,10 @@ export function mockPage(variant = 'real', turnCount = 40) {
   ms-run-button button{height:34px;border-radius:17px;border:1px solid #3a3a3a;background:#2c2c2c;color:#ddd;padding:0 14px;font:14px Arial}
   ms-run-button button[disabled]{color:#777}
   .chip{display:inline-block;background:#333;border-radius:8px;padding:4px 10px;margin:0 0 8px 4px;font:13px Arial}
+  ${variant === 'centered' ? 'ms-prompt-input-wrapper{max-width:600px;margin:0 auto}' : ''}
+  body.light{background:#fff;color:#111}
+  body.light ms-prompt-input-wrapper{background:#f4f4f4}
+  body.light textarea{color:#111}
 </style></head>
 <body><app-root><ms-autoscroll-container>${turns}</ms-autoscroll-container>
 <footer><ms-prompt-input-wrapper>
@@ -65,7 +73,13 @@ export function mockPage(variant = 'real', turnCount = 40) {
   document.addEventListener('keydown', () => stats.pageKeydowns++, true);
   const ta = document.querySelector('ms-prompt-input-wrapper textarea');
   const run = document.querySelector('ms-run-button button');
-  ta.addEventListener('input', () => { stats.inputEvents++; setTimeout(() => { run.disabled = !ta.value.trim(); }, 50); });
+  // window.lockRun: Run never becomes clickable (to test the fallback when it can't be pressed).
+  ta.addEventListener('input', () => { stats.inputEvents++; setTimeout(() => { run.disabled = !!window.lockRun || !ta.value.trim(); }, 50); });
+  // Files: AI Studio attaches files dropped on its input card or pasted into its box.
+  const wrap = document.querySelector('ms-prompt-input-wrapper');
+  wrap.addEventListener('dragover', (e) => e.preventDefault());
+  wrap.addEventListener('drop', (e) => { e.preventDefault(); stats.dropped = [...e.dataTransfer.files].map((f) => f.name); });
+  ta.addEventListener('paste', (e) => { const f = [...((e.clipboardData && e.clipboardData.files) || [])]; if (f.length) stats.pasted = f.map((x) => x.name); });
   document.getElementById('plus')?.addEventListener('click', () => stats.plus++);
   document.getElementById('tools')?.addEventListener('click', () => stats.tools++);
   run.addEventListener('click', () => {
@@ -74,4 +88,17 @@ export function mockPage(variant = 'real', turnCount = 40) {
     ta.value = ''; run.disabled = true;
   });
 </script></body></html>`;
+}
+
+// Not a chat page: AI Studio's prompt library, a list of rows.
+function libraryPage() {
+  const rows = Array.from({ length: 30 }, (_, i) => `<div class="item">Saved prompt ${i + 1}</div>`).join('');
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Mock AI Studio library</title>
+<style nonce="n0nce">
+  body{background:#1b1b1b;color:#e3e3e3;margin:0;font:14px Arial}
+  .list{padding:16px 20%}
+  .item{padding:12px;border-bottom:1px solid #333}
+</style></head>
+<body><app-root><div class="list">${rows}</div></app-root>
+<script nonce="n0nce">window.stats = {};</script></body></html>`;
 }

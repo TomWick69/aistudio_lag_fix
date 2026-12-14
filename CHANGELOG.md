@@ -1,5 +1,67 @@
 # Changelog
 
+## 1.3.0
+
+Fixes from a full audit of 1.2.0.
+
+**Typing and keys**
+- **Fixed: typing "@" on a German keyboard (AltGr+Q) closed the fast box.** Alt+Q now follows the key labeled Q, and leaves AltGr+Q and the Mac's Option+Q alone.
+- **Fixed: after Esc or Alt+Q, focus stayed in the hidden box**, so Alt+Q couldn't bring it back.
+- **Ctrl+V, IME input (Chinese, Japanese, Korean) and dead keys** in AI Studio's auto-focused box now go to the fast box too. A typed key goes in at the caret, not at the end.
+- **Tab and Shift+Tab** move on to AI Studio's toolbar instead of leaving the page.
+- **New setting: Enter sends** (Shift+Enter for a new line).
+
+**Files and dictation**
+- **Fixed: dropping a file on the box could replace the editor with the file.** Files dragged onto the box now reach AI Studio as if the box weren't there.
+- **Fixed in Firefox and Zen: pasted and dropped files reached AI Studio without the files.**
+- **Fixed: dictation was split into lines every second, and could repeat itself.** Text from AI Studio's box is now taken once it stops changing, and text that only repeats what was already taken isn't added again.
+
+**Sending and drafts**
+- **Fixed: a send that never pressed Run lost the text.** The draft is kept until Run is really pressed. If Run can't be pressed, the text comes back to the box. A Ctrl+Enter fallback uses Cmd on a Mac.
+- **Fixed: switching chats while sending could press Run in the other chat.** The send stops, and the text becomes the first chat's draft.
+- **Fixed: switching chats took up to a second to notice.** During that second, typing went to the old chat's draft. Chat switches are now seen at once, and a draft that loads after you've started typing is kept too.
+- **Drafts are saved right away** when you leave or hide the tab. Only the newest 100 are kept, for 60 days. If saving fails, you're told.
+
+**Look and layout**
+- **Fixed: opening a sidebar left the box out of place for up to a second.**
+- **Fixed: a narrower box let AI Studio's placeholder show at its sides**, and a wider box had no side borders. AI Studio's placeholder is now hidden while the box covers it, and a box of a different width draws its own border.
+- **Fixed: changing the width didn't re-wrap the text** until you typed.
+- **A tab, "Attachments hidden · show",** appears when the box grows over attachment chips.
+- **Colors like `oklch()` and `lab()` are converted by math.** Before, reading them through a canvas gave wrong colors in LibreWolf and Brave.
+- **Theme switches** made through attributes or on AI Studio's app element are noticed too.
+- **The ✎ button, pill, menu and toast now sit below AI Studio's dialogs.**
+
+**AI Studio's pages and buttons**
+- **Fixed: on pages that aren't chats (library, API keys…), lists could be taken for chat turns**, and could be hidden by "Hide older turns". The fast box, ✎ button and layout detection now run on chat pages only, and the box closes when you leave the chats.
+- **Fixed: a "Stop dictation" or "Cancel upload" button could be taken for Run.** Run's markup now always wins over labels.
+- **Fixed: in a non-English UI, Stop could be pressed** when Run's idle label wasn't known yet. Sending now waits.
+- **Fixed: a system-instructions box could be taken for the prompt box.** Generic matches now prefer the lowest box on the page, and localized "system" labels are recognized.
+
+**Extension and popup**
+- **The style sheet is injected at `document_start`**, so it applies from the first paint in Firefox too.
+- **"Block live token counting" stays on after updates.** A small background script reapplies it, and the popup shows an error if it can't change it.
+- **No host permissions.** The minimum Firefox version is now 140, which matches `data_collection_permissions`.
+- **After the extension is updated or removed,** open tabs get AI Studio's page back, with any unsent text in AI Studio's own box. They no longer keep a box that can't save.
+- **Popup:**
+  - Dropdowns are readable in dark mode.
+  - Sub-options grey out when their feature is off.
+  - Every setting updates live.
+  - The "page elements" threshold can be changed.
+  - A new chat no longer shows a false "selector may be outdated" warning.
+- **"Reset box size" in the ⋯ menu also resets the max height**, like the popup's. Dragging and the popup slider share the same range.
+- **The packages no longer include the unused icon source.**
+
+**Tests**
+- **New end-to-end tests:**
+  - Keys: AltGr+Q, Alt+Q, Tab, Enter to send.
+  - Files: drag-and-drop and paste.
+  - Sending: Run failing, switching chats while typing.
+  - Text: dictation, switching back to AI Studio's box.
+  - Look: sidebar shifts, oklch colors, theme switches, width re-wrap.
+  - Pages that aren't chats.
+  - Real CountTokens blocking.
+- **Totals:** 67 checks in Chrome, 55 in Firefox.
+
 ## 1.2.0
 
 - **Keeps working when AI Studio changes its page.**

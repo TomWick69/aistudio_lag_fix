@@ -114,6 +114,7 @@ const ctrlEnter = async (page) => { await page.keyboard.down('Control'); await p
 const shiftEnter = async (page) => { await page.keyboard.down('Shift'); await page.keyboard.press('Enter'); await page.keyboard.up('Shift'); };
 const nav = (page, p) => page.evaluate((p) => history.pushState({}, '', p), p); // in-app navigation, like AI Studio's sidebar
 const altQ = async (page) => { await page.keyboard.down('Alt'); await page.keyboard.press('KeyQ'); await page.keyboard.up('Alt'); };
+const setNative = (page, v) => page.evaluate((v) => { document.querySelector('ms-prompt-input-wrapper textarea').value = v; }, v);
 const shot = (page, name, clip) => page.screenshot({ path: path.join(SHOTS, `${BROWSER}-${name}.png`), ...(clip ? { clip } : {}) });
 
 // ---------------------------------------------------------------- tests
@@ -129,7 +130,7 @@ try {
   page.on('request', (req) => {
     const url = req.url();
     if (!url.startsWith('https://aistudio.google.com/')) return req.continue();
-    const variant = ['side', 'chips', 'renamed', 'tinted'].find((v) => url.includes(v)) || 'real';
+    const variant = ['side', 'chips', 'renamed', 'tinted', 'oklch', 'centered', 'library'].find((v) => url.includes(v)) || 'real';
     req.respond({ status: 200, contentType: 'text/html', headers: { 'content-security-policy': CSP }, body: mockPage(variant) });
   });
 
@@ -151,6 +152,11 @@ try {
   check('same font, color and background', g.font[0] === g.font[1] && g.color[0] === g.color[1] && g.bg[0] === g.bg[1], JSON.stringify([g.font, g.color, g.bg]));
   check('same top corners and border, no bottom border', g.radius[0] === g.radius[1] && g.borderTop[0] === g.borderTop[1] && g.borderBottom === 'none', JSON.stringify([g.radius, g.borderTop, g.borderBottom]));
   check('placeholder says it is the fast compose box, without emoji', g.placeholder.startsWith('Fast compose') && g.placeholder.includes(NATIVE_PLACEHOLDER) && !/\p{Extended_Pictographic}/u.test(g.placeholder), g.placeholder);
+
+  if (BROWSER === 'chrome') {
+    const ph = await page.evaluate(() => getComputedStyle(document.querySelector('ms-prompt-input-wrapper textarea'), '::placeholder').color);
+    check('AI Studio\'s own placeholder is hidden under the fast box', ph === 'rgba(0, 0, 0, 0)', ph);
+  }
 
   await page.click('#plus');
   await page.click('#tools');
@@ -194,6 +200,24 @@ try {
   await sleep(900);
   check('Ctrl+Enter sends', (await stats(page)).sent[1] === 'via ctrl enter');
 
+  // ---- Keyboard ----
+  // AltGr is Ctrl+Alt on Windows; AltGr+Q types "@" on German keyboards.
+  await page.click('#asf-root');
+  await page.keyboard.down('Control'); await page.keyboard.down('Alt'); await page.keyboard.press('KeyQ');
+  await page.keyboard.up('Alt'); await page.keyboard.up('Control');
+  await sleep(100);
+  check('AltGr+Q ("@" on German keyboards) leaves the box open', (await geom(page)).open);
+  await altQ(page);
+  await sleep(150);
+  const closedByAltQ = !(await geom(page)).open;
+  await altQ(page);
+  await sleep(300);
+  check('Alt+Q in the box closes it, and Alt+Q opens it again', closedByAltQ && (await geom(page)).open, JSON.stringify({ closedByAltQ }));
+  await page.click('#asf-root');
+  await page.keyboard.press('Tab');
+  const tabTo = await page.evaluate(() => document.activeElement && document.activeElement.id);
+  check('Tab moves on to AI Studio\'s toolbar', tabTo === 'plus', tabTo);
+
   // ---- Select-all + replace shrinks too ----
   await page.click('#asf-root');
   for (let i = 0; i < 8; i++) { await page.keyboard.type(`row ${i}`); await shiftEnter(page); }
@@ -208,8 +232,25 @@ try {
 
   // ---- Text AI Studio puts in its own box (e.g. dictation) ----
   await page.evaluate(() => { document.querySelector('ms-prompt-input-wrapper textarea').value = 'dictated words'; });
-  await sleep(1600);
+  await sleep(2300); // taken once it has stopped changing for a moment (upkeep runs every second)
   check('text put in AI Studio\'s box moves into the fast box', (await fast(page)) === 'dictated words' && (await native(page)) === '', JSON.stringify([await fast(page), await native(page)]));
+
+  // ---- Files dragged or pasted onto the box go to AI Studio ----
+  const files = await page.evaluate(() => {
+    const fta = document.querySelector('#asf-frame').contentDocument.querySelector('textarea');
+    const root = document.querySelector('#asf-root');
+    const withFile = (name) => { const dt = new DataTransfer(); dt.items.add(new File(['x'], name, { type: 'image/png' })); return dt; };
+    fta.dispatchEvent(new DragEvent('dragover', { dataTransfer: withFile('a.png'), bubbles: true, cancelable: true }));
+    const through = root.hasAttribute('data-drag-through');
+    const drop = new DragEvent('drop', { dataTransfer: withFile('a.png'), bubbles: true, cancelable: true });
+    fta.dispatchEvent(drop);
+    // (Firefox gives made-up paste events an empty clipboard, so this part only runs for real in Chrome.)
+    fta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: withFile('b.png'), bubbles: true, cancelable: true }));
+    return { through, after: root.hasAttribute('data-drag-through'), prevented: drop.defaultPrevented, dropped: stats.dropped, pasted: stats.pasted, value: fta.value };
+  });
+  check('a file dragged over the box: the box lets it through to AI Studio', files.through && !files.after, JSON.stringify(files));
+  check('a file dropped on the box goes to AI Studio; the editor and its text survive', files.prevented && JSON.stringify(files.dropped) === '["a.png"]' && files.value === 'dictated words', JSON.stringify(files));
+  if (BROWSER === 'chrome') check('a file pasted into the box goes to AI Studio', JSON.stringify(files.pasted) === '["b.png"]', JSON.stringify(files.pasted));
 
   // ---- Model still responding ----
   await page.evaluate(() => setBusy(true));
@@ -223,6 +264,14 @@ try {
   await sleep(300);
   check('clicking Stop stops the model while the fast box has text', (await stats(page)).stopped && (await fast(page)) === 'dictated words', JSON.stringify({ stopped: (await stats(page)).stopped, fast: await fast(page) }));
   await page.evaluate(() => { setBusy(false); delete window.stats.stopped; });
+
+  // ---- Run never becomes clickable: the text must not vanish ----
+  await page.evaluate(() => { window.lockRun = true; });
+  await page.click('#asf-root');
+  await ctrlEnter(page);
+  await sleep(6300); // 4 s waiting for Run, the shortcut, then 1.5 s to see whether it sent
+  check('if Run can\'t be pressed, the text comes back to the box', (await fast(page)) === 'dictated words' && (await native(page)) === '' && /Couldn't press Run/.test(await toast(page) || ''), JSON.stringify({ fast: await fast(page), native: await native(page), toast: await toast(page) }));
+  await page.evaluate(() => { window.lockRun = false; });
 
   // ---- ⋯ menu ----
   g = await geom(page);
@@ -270,6 +319,33 @@ try {
   await sleep(150);
   check('typing in an auto-focused AI Studio box goes to the fast box', (await fast(page)) === 'dictated words and more' && (await native(page)) === '' && (await stats(page)).pageKeydowns === 0, JSON.stringify([await fast(page), await native(page), (await stats(page)).pageKeydowns]));
 
+  // ---- Pasting into an auto-focused AI Studio box (Chrome: see the note on made-up pastes above) ----
+  await page.keyboard.press('Escape');
+  await sleep(150);
+  if (BROWSER === 'chrome') {
+  const pasted = await page.evaluate(() => {
+    const nat = document.querySelector('ms-prompt-input-wrapper textarea');
+    nat.focus();
+    const dt = new DataTransfer();
+    dt.setData('text/plain', ' pasted');
+    const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+    nat.dispatchEvent(ev);
+    return { prevented: ev.defaultPrevented, native: nat.value };
+  });
+  await sleep(150);
+  check('pasting into an auto-focused AI Studio box goes to the fast box', pasted.prevented && pasted.native === '' && (await fast(page)) === 'dictated words and more pasted', JSON.stringify({ ...pasted, fast: await fast(page) }));
+  }
+
+  // ---- "Switch to AI Studio's box" when that box already has text ----
+  const beforeSwitch = await page.evaluate(() => document.querySelector('#asf-frame').contentDocument.querySelector('textarea').value);
+  await setNative(page, 'native first');
+  await page.evaluate(() => { document.querySelector('#asf-root .asf-more').click(); document.querySelector('#asf-menu .asf-item').click(); });
+  await sleep(200);
+  check('"Switch to AI Studio\'s box" adds to text already there', (await native(page)) === 'native first\n' + beforeSwitch && (await fast(page)) === '', JSON.stringify([await native(page), await fast(page)]));
+  await altQ(page); // back to the fast box, taking the text along
+  await sleep(300);
+  check('Alt+Q brings it back, with the text', (await geom(page)).open && (await fast(page)) === 'native first\n' + beforeSwitch, JSON.stringify(await fast(page)));
+
   // ---- Settings popup (Chrome only: Firefox automation can't open extension pages) ----
   if (BROWSER === 'chrome') {
     const popup = await browser.newPage();
@@ -279,6 +355,21 @@ try {
     const set = (id, v) => popup.evaluate((id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }, id, v);
     const toggle = (id) => popup.evaluate((id) => { const e = document.getElementById(id); e.click(); }, id);
 
+    // A long line, so a narrower box has to wrap it onto more lines.
+    await page.bringToFront();
+    await page.click('#asf-root');
+    await page.keyboard.down('Control'); await page.keyboard.press('KeyA'); await page.keyboard.up('Control');
+    await page.keyboard.type('wrap '.repeat(90));
+    await sleep(250);
+    const wideH = (await geom(page)).root.height;
+    await popup.bringToFront();
+    await set('boxWidth', 60);
+    await sleep(300);
+    await page.bringToFront();
+    await sleep(400);
+    g = await geom(page);
+    check('popup: a narrower box re-wraps and grows at once', g.root.height > wideH + 10, JSON.stringify([wideH, g.root.height]));
+    await popup.bringToFront();
     await set('boxWidth', 80);
     await set('boxFont', 20);
     await sleep(300);
@@ -293,6 +384,20 @@ try {
     await sleep(400);
     g = await geom(page);
     check('popup: Reset size', near(g.root.width, g.card.width) && g.font[0] === g.font[1], JSON.stringify([g.root.width, g.font]));
+
+    await popup.bringToFront();
+    await toggle('enterSends');
+    await sleep(300);
+    await page.bringToFront();
+    await page.click('#asf-root');
+    await page.keyboard.down('Control'); await page.keyboard.press('KeyA'); await page.keyboard.up('Control');
+    await page.keyboard.type('enter sends');
+    await page.keyboard.press('Enter');
+    await sleep(900);
+    const sentNow = (await stats(page)).sent;
+    check('popup: "Enter sends"', sentNow[sentNow.length - 1] === 'enter sends', JSON.stringify(sentNow));
+    await popup.bringToFront();
+    await toggle('enterSends');
 
     await popup.bringToFront();
     await toggle('hideOld');
@@ -320,11 +425,16 @@ try {
     check('popup: off-screen skipping can be turned off', cvOff[0] && cvOff[1] === 'visible', JSON.stringify(cvOff));
     await toggle('skipOffscreen');
 
+    const countTokens = () => page.evaluate(() => fetch('/$rpc/MakerSuiteService/CountTokens', { method: 'POST' }).then(() => 'sent', () => 'blocked'));
     await toggle('blockCount');
     await sleep(300);
     const rulesets = await popup.evaluate(() => new Promise((r) => chrome.declarativeNetRequest.getEnabledRulesets(r)));
-    check('popup: token-count blocking toggles', rulesets.includes('block_counttokens'), JSON.stringify(rulesets));
+    const kept = await popup.evaluate(() => new Promise((r) => chrome.storage.sync.get('blockCount', (s) => r(s.blockCount))));
+    const blocked = await countTokens();
+    check('popup: token-count blocking blocks CountTokens, and the choice is kept', rulesets.includes('block_counttokens') && kept === true && blocked === 'blocked', JSON.stringify({ rulesets, kept, blocked }));
     await toggle('blockCount');
+    await sleep(300);
+    check('popup: turning blocking off lets CountTokens through', (await countTokens()) === 'sent');
     await popup.close();
     await page.bringToFront();
   }
@@ -363,6 +473,39 @@ try {
   g = await geom(page);
   // rgba(255,255,255,.06) over the body's rgb(27,27,27) looks like rgb(41,41,41).
   check('semi-transparent card: the fast box is opaque, in the color you see', g.open && g.bg[0] === 'rgb(41, 41, 41)', g.bg[0]);
+
+  // Dictation writes in bursts and may rewrite the whole utterance.
+  await setNative(page, 'hello'); await sleep(300);
+  await setNative(page, 'hello world'); await sleep(300);
+  await setNative(page, 'hello world how'); await sleep(2300);
+  const d1 = await fast(page);
+  await setNative(page, 'hello world how are you'); await sleep(2300);
+  const d2 = await fast(page);
+  check('dictation: taken once it pauses, never split or repeated', d1 === 'hello world how' && d2 === 'hello world how are you' && (await native(page)) === '', JSON.stringify([d1, d2]));
+
+  // Light/dark switch while the box is open.
+  await page.evaluate(() => document.body.classList.add('light'));
+  await sleep(1300);
+  const lit = await page.evaluate(() => [getComputedStyle(document.querySelector('#asf-root')).backgroundColor,
+    getComputedStyle(document.querySelector('#asf-frame').contentDocument.querySelector('textarea')).color]);
+  check('switching to a light theme recolors the open box', lit[0] === 'rgb(244, 244, 244)' && lit[1] === 'rgb(17, 17, 17)', JSON.stringify(lit));
+
+  // ---- oklch() colors ----
+  await open(page, 'oklch');
+  await page.click('ms-prompt-input-wrapper textarea');
+  await sleep(250);
+  g = await geom(page);
+  // oklch(0.3 0 0) is rgb(46, 46, 46).
+  check('oklch() card: the fast box gets the same color', g.open && g.bg[0] === 'rgb(46, 46, 46)', g.bg[0]);
+
+  // ---- The card moves sideways without changing size (a sidebar opens) ----
+  await open(page, 'centered');
+  await page.click('ms-prompt-input-wrapper textarea');
+  await sleep(250);
+  await page.evaluate(() => { document.querySelector('app-root').style.paddingLeft = '200px'; });
+  await sleep(200); // well under the 1 s upkeep
+  g = await geom(page);
+  check('the box follows the card when a sidebar moves it', near(g.root.left, g.card.left) && near(g.root.width, g.card.width), JSON.stringify([g.root.left, g.card.left]));
 
   // ---- AI Studio after a redesign, in another language ----
   await open(page, 'renamed');
@@ -410,6 +553,21 @@ try {
   await sleep(1400);
   const b2 = await fast(page);
   check('switching chats: each chat keeps its own draft', b1 === '' && a2 === 'draft A' && b2 === 'draft B', JSON.stringify([b1, a2, b2]));
+  await nav(page, '/prompts/chatA');
+  await page.keyboard.type('x'); // at once, before the switch could have been noticed
+  await sleep(800);
+  const a3 = await fast(page);
+  await nav(page, '/prompts/chatB');
+  await sleep(800);
+  const b3 = await fast(page);
+  // "draft Ax" if the switch was seen before the key (Navigation API), "draft A\nx" if the key came first.
+  check('typing right after switching chats: lands in the new chat, keeps both drafts', /^draft A\n?x$/.test(a3) && b3 === 'draft B', JSON.stringify([a3, b3]));
+
+  // Leaving the chats for another AI Studio page closes the box.
+  await nav(page, '/library');
+  await sleep(400);
+  const away = await page.evaluate(() => ({ open: !document.querySelector('#asf-root').hidden, launcher: !document.querySelector('#asf-launch').hidden }));
+  check('going to a page that isn\'t a chat closes the box and hides ✎', !away.open && !away.launcher, JSON.stringify(away));
 
   // ---- A new chat gets its URL after the first send: text typed meanwhile stays ----
   await open(page, 'new_chat');
@@ -424,8 +582,18 @@ try {
   await sleep(1400);
   check('new chat: text typed after the first send stays when the chat gets its URL', (await fast(page)) === 'follow-up', JSON.stringify(await fast(page)));
 
+  // ---- A page that isn't a chat is left alone ----
+  await page.goto('https://aistudio.google.com/library', { waitUntil: 'load' });
+  await sleep(4000); // past the layout probe's 3 s interval
+  const lib = await page.evaluate(() => ({ marked: document.querySelectorAll('[data-asf-turn]').length, launcher: !!document.querySelector('#asf-launch:not([hidden])') }));
+  await altQ(page);
+  await sleep(200);
+  const libBox = await page.evaluate(() => !!document.querySelector('#asf-root:not([hidden])'));
+  check('library page: no rows taken for chat turns, no ✎, no Alt+Q box', lib.marked === 0 && !lib.launcher && !libBox, JSON.stringify({ ...lib, libBox }));
+
   // __bidi_args errors come from Puppeteer's own WebDriver BiDi plumbing in Firefox, not from the extension.
-  const relevant = errors.filter((e) => !/favicon|__bidi_args/i.test(e));
+  // ERR_BLOCKED_BY_CLIENT: the CountTokens request the blocking test blocks on purpose.
+  const relevant = errors.filter((e) => !/favicon|__bidi_args|ERR_BLOCKED_BY_CLIENT/i.test(e));
   check('no console errors or CSP / Trusted Types violations', relevant.length === 0, relevant.join(' | '));
 } catch (e) {
   check('test run finished', false, e.stack);
