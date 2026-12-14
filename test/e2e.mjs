@@ -92,7 +92,7 @@ const geom = (page) => page.evaluate(() => {
   };
   return {
     open: !root.hidden,
-    root: R(root), card: R(card), nat: R(nat), run: R(document.querySelector('.run-button')), chip: R(document.querySelector('.chip')),
+    root: R(root), card: R(card), nat: R(nat), run: R(document.querySelector('ms-run-button button')), chip: R(document.querySelector('.chip')),
     textLeft: [fr.left + parseFloat(fcs.paddingLeft), nat.getBoundingClientRect().left + parseFloat(ncs.paddingLeft)],
     textTop: [fr.top + parseFloat(fcs.paddingTop), nat.getBoundingClientRect().top + parseFloat(ncs.paddingTop)],
     font: [`${fcs.fontSize} ${fcs.lineHeight} ${fcs.fontFamily}`, `${ncs.fontSize} ${ncs.lineHeight} ${ncs.fontFamily}`],
@@ -102,7 +102,7 @@ const geom = (page) => page.evaluate(() => {
     borderTop: [`${rcs.borderTopWidth} ${rcs.borderTopColor}`, `${ccs.borderTopWidth} ${ccs.borderTopColor}`],
     borderBottom: rcs.borderBottomStyle,
     placeholder: fta.placeholder,
-    hit: { plus: hit('#plus'), tools: hit('#tools'), mic: hit('#mic'), run: hit('.run-button') },
+    hit: { plus: hit('#plus'), tools: hit('#tools'), mic: hit('#mic'), run: hit('ms-run-button button') },
     vh: innerHeight,
   };
 });
@@ -112,6 +112,8 @@ const stats = (page) => page.evaluate(() => window.stats);
 const toast = (page) => page.evaluate(() => { const t = document.querySelector('#asf-toast'); return t && !t.hidden ? t.textContent : null; });
 const ctrlEnter = async (page) => { await page.keyboard.down('Control'); await page.keyboard.press('Enter'); await page.keyboard.up('Control'); };
 const shiftEnter = async (page) => { await page.keyboard.down('Shift'); await page.keyboard.press('Enter'); await page.keyboard.up('Shift'); };
+const nav = (page, p) => page.evaluate((p) => history.pushState({}, '', p), p); // in-app navigation, like AI Studio's sidebar
+const altQ = async (page) => { await page.keyboard.down('Alt'); await page.keyboard.press('KeyQ'); await page.keyboard.up('Alt'); };
 const shot = (page, name, clip) => page.screenshot({ path: path.join(SHOTS, `${BROWSER}-${name}.png`), ...(clip ? { clip } : {}) });
 
 // ---------------------------------------------------------------- tests
@@ -127,7 +129,7 @@ try {
   page.on('request', (req) => {
     const url = req.url();
     if (!url.startsWith('https://aistudio.google.com/')) return req.continue();
-    const variant = url.includes('side') ? 'side' : url.includes('chips') ? 'chips' : 'real';
+    const variant = ['side', 'chips', 'renamed', 'tinted'].find((v) => url.includes(v)) || 'real';
     req.respond({ status: 200, contentType: 'text/html', headers: { 'content-security-policy': CSP }, body: mockPage(variant) });
   });
 
@@ -148,7 +150,7 @@ try {
   check('text starts where AI Studio\'s text starts', near(g.textLeft[0], g.textLeft[1], 2) && near(g.textTop[0], g.textTop[1], 2), JSON.stringify([g.textLeft, g.textTop]));
   check('same font, color and background', g.font[0] === g.font[1] && g.color[0] === g.color[1] && g.bg[0] === g.bg[1], JSON.stringify([g.font, g.color, g.bg]));
   check('same top corners and border, no bottom border', g.radius[0] === g.radius[1] && g.borderTop[0] === g.borderTop[1] && g.borderBottom === 'none', JSON.stringify([g.radius, g.borderTop, g.borderBottom]));
-  check('placeholder says it is the fast compose box', g.placeholder.includes('Fast compose') && g.placeholder.includes(NATIVE_PLACEHOLDER), g.placeholder);
+  check('placeholder says it is the fast compose box, without emoji', g.placeholder.startsWith('Fast compose') && g.placeholder.includes(NATIVE_PLACEHOLDER) && !/\p{Extended_Pictographic}/u.test(g.placeholder), g.placeholder);
 
   await page.click('#plus');
   await page.click('#tools');
@@ -210,13 +212,17 @@ try {
   check('text put in AI Studio\'s box moves into the fast box', (await fast(page)) === 'dictated words' && (await native(page)) === '', JSON.stringify([await fast(page), await native(page)]));
 
   // ---- Model still responding ----
-  await page.evaluate(() => { const b = document.querySelector('.run-button'); b.textContent = 'Stop'; b.setAttribute('aria-label', 'Stop'); b.disabled = false; });
+  await page.evaluate(() => setBusy(true));
   await page.click('#asf-root');
   await ctrlEnter(page);
   await sleep(500);
   st = await stats(page);
   check('while the model responds: keeps text, never presses Stop', !st.stopped && (await native(page)) === '' && (await fast(page)) === 'dictated words' && /still responding/.test(await toast(page)), JSON.stringify({ stopped: st.stopped, toast: await toast(page) }));
-  await page.evaluate(() => { const b = document.querySelector('.run-button'); b.textContent = 'Run Ctrl ↵'; b.setAttribute('aria-label', 'Run'); });
+  g = await geom(page);
+  await page.mouse.click(g.run.cx, g.run.cy);
+  await sleep(300);
+  check('clicking Stop stops the model while the fast box has text', (await stats(page)).stopped && (await fast(page)) === 'dictated words', JSON.stringify({ stopped: (await stats(page)).stopped, fast: await fast(page) }));
+  await page.evaluate(() => { setBusy(false); delete window.stats.stopped; });
 
   // ---- ⋯ menu ----
   g = await geom(page);
@@ -246,7 +252,7 @@ try {
   await sleep(700);
   await page.reload({ waitUntil: 'load' });
   await page.waitForSelector('#asf-launch');
-  await page.keyboard.down('Alt'); await page.keyboard.press('KeyQ'); await page.keyboard.up('Alt');
+  await altQ(page);
   await sleep(300);
   g = await geom(page);
   check('Alt+Q opens it; draft survives a reload', g.open && (await fast(page)) === 'dictated words', JSON.stringify(await fast(page)));
@@ -350,7 +356,76 @@ try {
   await sleep(150);
   check('Esc hides the fast box', !(await geom(page)).open);
 
-  const relevant = errors.filter((e) => !/favicon/i.test(e));
+  // ---- Semi-transparent input card: the box must still be opaque ----
+  await open(page, 'tinted');
+  await page.click('ms-prompt-input-wrapper textarea');
+  await sleep(250);
+  g = await geom(page);
+  // rgba(255,255,255,.06) over the body's rgb(27,27,27) looks like rgb(41,41,41).
+  check('semi-transparent card: the fast box is opaque, in the color you see', g.open && g.bg[0] === 'rgb(41, 41, 41)', g.bg[0]);
+
+  // ---- AI Studio after a redesign, in another language ----
+  await open(page, 'renamed');
+  await sleep(1500); // the 1 s upkeep finds the turns by layout
+  const fb = await page.evaluate(() => {
+    const all = [...document.querySelectorAll('ms-chat-message')];
+    return { marked: all.filter((t) => t.hasAttribute('data-asf-turn')).length, cv: getComputedStyle(all[0]).contentVisibility, stray: document.querySelectorAll('[data-asf-turn]:not(ms-chat-message)').length };
+  });
+  check('renamed turns: found by layout and skip rendering', fb.marked === 40 && fb.cv === 'auto' && fb.stray === 0, JSON.stringify(fb));
+  await page.click('ms-prompt-input-wrapper textarea');
+  await sleep(250);
+  g = await geom(page);
+  check('renamed page: counts as a long chat; clicking the box opens the fast box', g.open);
+  await page.keyboard.type('hallo');
+  await sleep(200);
+  await page.mouse.click(g.run.cx, g.run.cy);
+  await sleep(900);
+  check('renamed page: Run found without English labels, and sends', (await stats(page)).sent[0] === 'hallo', JSON.stringify((await stats(page)).sent));
+  await page.click('#asf-root');
+  await page.keyboard.type('zweite');
+  await page.evaluate(() => setBusy(true));
+  await ctrlEnter(page);
+  await sleep(500);
+  st = await stats(page);
+  check('renamed page: "Anhalten" is recognized as Stop; text kept, Stop not pressed', !st.stopped && (await fast(page)) === 'zweite' && (await native(page)) === '' && /still responding/.test(await toast(page)), JSON.stringify({ stopped: st.stopped, fast: await fast(page), toast: await toast(page) }));
+  await page.evaluate(() => setBusy(false));
+  await page.keyboard.press('Escape');
+
+  // ---- Drafts stay with their own chat ----
+  await open(page, 'chatA');
+  await altQ(page);
+  await sleep(300);
+  await page.keyboard.type('draft A');
+  await sleep(700);
+  await nav(page, '/prompts/chatB');
+  await sleep(1400);
+  const b1 = await fast(page);
+  await page.click('#asf-root');
+  await page.keyboard.type('draft B');
+  await sleep(700);
+  await nav(page, '/prompts/chatA');
+  await sleep(1400);
+  const a2 = await fast(page);
+  await nav(page, '/prompts/chatB');
+  await sleep(1400);
+  const b2 = await fast(page);
+  check('switching chats: each chat keeps its own draft', b1 === '' && a2 === 'draft A' && b2 === 'draft B', JSON.stringify([b1, a2, b2]));
+
+  // ---- A new chat gets its URL after the first send: text typed meanwhile stays ----
+  await open(page, 'new_chat');
+  await altQ(page);
+  await sleep(300);
+  await page.keyboard.type('first');
+  await ctrlEnter(page);
+  await sleep(900);
+  await page.keyboard.type('follow-up');
+  await sleep(200);
+  await nav(page, '/prompts/created1');
+  await sleep(1400);
+  check('new chat: text typed after the first send stays when the chat gets its URL', (await fast(page)) === 'follow-up', JSON.stringify(await fast(page)));
+
+  // __bidi_args errors come from Puppeteer's own WebDriver BiDi plumbing in Firefox, not from the extension.
+  const relevant = errors.filter((e) => !/favicon|__bidi_args/i.test(e));
   check('no console errors or CSP / Trusted Types violations', relevant.length === 0, relevant.join(' | '));
 } catch (e) {
   check('test run finished', false, e.stack);

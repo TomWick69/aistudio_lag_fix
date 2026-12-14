@@ -48,7 +48,7 @@ Firefox-based browsers only keep **signed** extensions installed, unless your br
 
 ## Using it
 
-In a long chat (16+ turns by default), clicking or typing in AI Studio's prompt box opens the fast compose box in the same spot. Its placeholder starts with **"⚡ Fast compose"** so you can tell it's active. Anything you had already typed carries over.
+In a long chat (16+ turns by default), clicking or typing in AI Studio's prompt box opens the fast compose box in the same spot. Its placeholder starts with **"Fast compose"** so you can tell it's active. Anything you had already typed carries over.
 
 | Action | How |
 |---|---|
@@ -59,7 +59,8 @@ In a long chat (16+ turns by default), clicking or typing in AI Studio's prompt 
 
 Also:
 - **Drafts are saved per chat**, locally in your browser, and come back after a reload.
-- **It won't press Stop for you.** If you send while the model is still responding, your text is kept and you're told to wait.
+- **It won't press Stop for you.** If you send while the model is still responding, your text is kept and you're told to wait. Clicking AI Studio's Stop button yourself still works.
+- **Each chat keeps its own draft** when you switch chats. Text you type in a new chat right after the first send stays when the chat gets its own URL.
 - **Dictation keeps working.** Text that AI Studio puts into its own box, from the mic for example, moves into the fast box.
 - **Pasted images and files are forwarded** to AI Studio. You can also use AI Studio's **+** button.
 - **The box grows upward** as you type more, just like AI Studio's.
@@ -86,7 +87,13 @@ Also:
 
 ## Limitations
 
-- **It depends on AI Studio's page structure.** AI Studio changes its UI from time to time. If the box stops lining up, open the popup on a chat: **This tab** shows what was found. Look for `NOT FOUND`, or `Chat turns found: 0`. Then see [Troubleshooting](#troubleshooting).
+- **It depends on AI Studio's page structure.** AI Studio changes its UI from time to time, so the extension has fallbacks that don't rely on exact names or on English:
+  - Chat turns are `ms-chat-turn`. If that tag disappears, they're found by layout: the stack of same-tag elements above the prompt box.
+  - The prompt box is found by known selectors, then as the lowest wide text box on the page.
+  - The Run button is found by its markup (`ms-run-button`, `.run-button`) before its label. In a non-English UI, Stop is recognized because its label differs from the idle Run label.
+  - Colors are read in any CSS format, and semi-transparent backgrounds are blended, so the box always matches and stays opaque.
+
+  If the box still stops lining up, open the popup on a chat: **This tab** shows what was found. Look for `NOT FOUND`, `Chat turns found: 0`, or `found by layout`. Then see [Troubleshooting](#troubleshooting).
 - **Run can look greyed out while you type in the fast box.** AI Studio can't see that text until you send, so it thinks its box is empty. Clicking Run still sends.
 - **Hiding older turns removes them from Ctrl+F.** Skipping off-screen rendering doesn't.
 
@@ -96,8 +103,8 @@ Also:
 - **Debug log:** run `localStorage.asfDebug = 1` in the AI Studio tab's DevTools console and reload.
 - **Selectors to update** are near the top of [`extension/content.js`](extension/content.js):
   - `PROMPT_SELECTORS`
-  - `RUN_SELECTORS`
-  - `TURN_TAG`
+  - `RUN_MARKUP` and `RUN_SELECTORS`
+  - `TURN_TAG` (if **This tab** says turns were `found by layout`, AI Studio renamed it)
 
 ## Development
 
@@ -110,7 +117,7 @@ npm test             # build + end-to-end tests in Chrome
 npm run test:firefox # end-to-end tests in Firefox
 ```
 
-Tests load the built extension into a real browser and drive a mock AI Studio page served at `https://aistudio.google.com/`. The mock uses the same strict CSP and Trusted Types as the real site. Screenshots go to `test/shots/`.
+Tests load the built extension into a real browser and drive a mock AI Studio page served at `https://aistudio.google.com/`. The mock uses the same strict CSP and Trusted Types as the real site. It comes in several layouts, including a redesigned, German-language one, to test the fallbacks. Screenshots go to `test/shots/`.
 
 To use a specific browser binary, set `CHROME_PATH` or `FIREFOX_PATH`. For example, point `FIREFOX_PATH` at `zen.exe` to test in Zen. Otherwise Puppeteer's own browsers are used; install them with `npx puppeteer browsers install chrome` and `npx puppeteer browsers install firefox`.
 
@@ -133,7 +140,7 @@ test/               end-to-end tests and the mock page
 - **It never touches the main page while you type.** Every keystroke stays inside the iframe. The box's position is measured only when it opens, on window resize, or when AI Studio's box changes size.
 - **No Angular change detection from the extension.** The script runs in the extension's isolated world, so its listeners and timers aren't patched by the page's `zone.js`.
 - **One layout per keystroke.** Plain typing can only make the text taller, so a single `scrollHeight` read is enough. Pastes, deletions and resizes get a full re-measure.
-- **Little work while a reply streams in.** The scroll listener ignores the chat list scrolling, and the hidden-turns sweep only runs when that feature is on.
+- **Little work while a reply streams in.** The scroll listener ignores the chat list scrolling, and the hidden-turns sweep only runs when that feature is on. Window resizes are batched to one re-measure per frame, and the status toast is placed from known geometry instead of reading the page's layout.
 - **Constructed stylesheets.** The extension never uses `innerHTML` or `<style>` tags in the page, so it works under AI Studio's Trusted Types and strict CSP.
 
 ## License

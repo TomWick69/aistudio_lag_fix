@@ -1,7 +1,7 @@
 /*
  * AI Studio Lag Fix: styles
  * Injected by the browser before the page renders. Everything here is scoped
- * to ms-chat-turn or to our own #asf-* elements.
+ * to chat turns or to our own #asf-* elements.
  */
 
 /* ---------- Page performance ---------- */
@@ -10,14 +10,18 @@
    first paint, which also speeds up opening huge chats. The browser remembers each
    turn's real size after it renders once ("auto"), so scrolling stays stable.
    Turns stay in the page, so Ctrl+F still finds them.
-   The setting "Skip rendering off-screen turns" sets data-asf-cv-off to turn it off. */
-html:not([data-asf-cv-off]) ms-chat-turn {
+   The setting "Skip rendering off-screen turns" sets data-asf-cv-off to turn it off.
+   [data-asf-turn] marks turns that content.js found by layout, in case AI Studio
+   ever renames ms-chat-turn. */
+html:not([data-asf-cv-off]) ms-chat-turn,
+html:not([data-asf-cv-off]) [data-asf-turn] {
   content-visibility: auto;
   contain-intrinsic-size: auto 400px;
 }
 
 /* Optional: take older turns out of rendering entirely. */
-html[data-asf-hide] ms-chat-turn[data-asf-old] {
+html[data-asf-hide] ms-chat-turn[data-asf-old],
+html[data-asf-hide] [data-asf-turn][data-asf-old] {
   display: none !important;
 }
 

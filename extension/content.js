@@ -59,7 +59,7 @@
   safe(() => chrome.storage.sync.get(DEFAULTS, (s) => { S = { ...DEFAULTS, ...s }; applySettings(); }));
   safe(() => chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'sync') return;
-    for (const k in changes) S[k] = changes[k].newValue;
+    for (const k in changes) if (k in DEFAULTS) S[k] = changes[k].newValue ?? DEFAULTS[k]; // removed keys fall back to defaults
     applySettings();
   }));
 
@@ -71,6 +71,7 @@
 
   let showAllOnce = false; // "Show all" clicked on the hidden-turns pill (resets per chat)
   let bypass = false;      // "Switch to AI Studio's box" clicked (resets when the fast box reopens)
+  let lastPath = location.pathname; // the chat this script is set up for (see onRoute)
 
   function applySettings() {
     const html = document.documentElement;
@@ -88,7 +89,8 @@
   // ===========================================================================
 
   const TURN_TAG = 'ms-chat-turn';
-  const turns = document.getElementsByTagName(TURN_TAG); // live collection
+  const TURN_SEL = 'ms-chat-turn, [data-asf-turn]'; // [data-asf-turn]: turns found by layout (see findTurnsByLayout)
+  const nativeTurns = document.getElementsByTagName(TURN_TAG); // live collection
 
   // Most specific first. The first ones are confirmed on the live site; the rest are fallbacks.
   const PROMPT_SELECTORS = [
@@ -103,12 +105,14 @@
     'textarea[aria-label*="type something" i]',
     'textarea[aria-label*="prompt" i]',
   ];
-  const RUN_SELECTORS = 'button.run-button, run-button button, ms-run-button button, button[aria-label*="Run" i], button[type="submit"]';
+  // Run button by markup, whatever the UI language.
+  const RUN_MARKUP = 'button.run-button, run-button button, ms-run-button button, ms-run-button[role="button"]';
+  const RUN_SELECTORS = RUN_MARKUP + ', button[aria-label*="Run" i], button[type="submit"]';
   const SYSTEM_INSTRUCTIONS = 'ms-system-instructions, ms-system-instructions-panel, [class*="system-instruction"]';
   const OWN_UI = '#asf-root, #asf-menu, #asf-toast, #asf-catch, #asf-launch, #asf-pill';
 
   function isCandidate(el) {
-    if (!el || el.closest(OWN_UI) || el.closest(TURN_TAG)) return false; // ours, or editing an old message
+    if (!el || el.closest(OWN_UI) || el.closest(TURN_SEL)) return false; // ours, or editing an old message
     const label = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('placeholder') || '')).toLowerCase();
     if (label.includes('system') || el.closest(SYSTEM_INSTRUCTIONS)) return false;
     const r = el.getBoundingClientRect();
@@ -147,14 +151,32 @@
   const readNative = (el) => (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' ? el.value : (el.innerText || ''));
 
   const labelOf = (b) => ((b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '')).trim().toLowerCase().replace(/\s+/g, ' ');
-  const isBusy = (b) => !!b && /\bstop\b/.test(labelOf(b)); // Run turns into Stop while the model responds
+  const isDisabled = (b) => b.disabled || b.getAttribute('aria-disabled') === 'true';
+  const RUN_WORDS = /\b(run|send|submit)\b/, STOP_WORDS = /\b(stop|cancel)\b/;
+
+  // Run turns into Stop while the model responds. In English the label says so.
+  // In other UI languages, Stop is recognized as a label different from the one
+  // the button had while it was idle (disabled, with AI Studio's box empty).
+  let idleRunLabel = '';
+  function noteRunButton(b) {
+    if (b && isDisabled(b)) idleRunLabel = labelOf(b);
+    return b;
+  }
+  function isBusy(b) {
+    if (!b) return false;
+    const l = labelOf(b);
+    if (STOP_WORDS.test(l)) return true;
+    if (RUN_WORDS.test(l)) return false;
+    return !!idleRunLabel && l !== idleRunLabel && !isDisabled(b);
+  }
 
   function pickRunOrStop(list) {
     for (const b of list) {
-      if (b.closest(OWN_UI) || b.closest(TURN_TAG)) continue;
+      if (b.closest(OWN_UI) || b.closest(TURN_SEL)) continue;
+      if (b.matches(RUN_MARKUP)) return b;
       const l = labelOf(b);
-      if (/settings|safety|code|history|tool/.test(l)) continue; // "Run settings" etc.
-      if (/\b(run|stop)\b/.test(l)) return b;
+      if (/settings|safety|code|history|tool|feedback|share/.test(l)) continue; // "Run settings", "Send feedback"…
+      if (RUN_WORDS.test(l) || STOP_WORDS.test(l)) return b;
     }
     return null;
   }
@@ -163,13 +185,43 @@
     // Search outward from the prompt box first, to get *its* Run button.
     let scope = prompt && prompt.parentElement;
     for (let i = 0; i < 7 && scope && scope !== document.body; i++, scope = scope.parentElement) {
-      const b = pickRunOrStop(scope.querySelectorAll('button'));
-      if (b) return b;
+      const b = pickRunOrStop(scope.querySelectorAll('button, [role="button"]'));
+      if (b) return noteRunButton(b);
     }
-    return pickRunOrStop(document.querySelectorAll(RUN_SELECTORS));
+    return noteRunButton(pickRunOrStop(document.querySelectorAll(RUN_SELECTORS)));
   }
 
-  const isTransparent = (c) => !c || c === 'transparent' || /rgba?\([^)]*,\s*0(\.0+)?\s*\)$/.test(c);
+  // ---------------------------------------------------------------------------
+  // Colors. Computed styles can be partly transparent, or in formats like oklch().
+  // A 1×1 canvas turns any CSS color into RGBA.
+  // ---------------------------------------------------------------------------
+
+  let colorCtx = null;
+  const colorCache = new Map();
+  function rgba(c) {
+    if (!c || c === 'transparent') return [0, 0, 0, 0];
+    let v = colorCache.get(c);
+    if (v) return v;
+    const m = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/.exec(c);
+    if (m) {
+      v = [+m[1], +m[2], +m[3], m[4] == null ? 1 : (m[5] ? +m[4] / 100 : +m[4])];
+    } else {
+      v = safe(() => {
+        if (!colorCtx) colorCtx = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        colorCtx.clearRect(0, 0, 1, 1);
+        colorCtx.fillStyle = 'rgba(0, 0, 0, 0)';
+        colorCtx.fillStyle = c;
+        colorCtx.fillRect(0, 0, 1, 1);
+        const d = colorCtx.getImageData(0, 0, 1, 1).data;
+        return [d[0], d[1], d[2], d[3] / 255];
+      }) || [0, 0, 0, 1];
+    }
+    if (colorCache.size > 200) colorCache.clear();
+    colorCache.set(c, v);
+    return v;
+  }
+
+  const isTransparent = (c) => rgba(c)[3] < 0.01;
 
   // The visible "card" around the prompt: the nearest ancestor with its own
   // background, border or rounded corners that isn't a whole page section.
@@ -186,19 +238,117 @@
     return p;
   }
 
+  const darkMQ = matchMedia('(prefers-color-scheme: dark)');
+
+  // The solid color you see behind `start`: semi-transparent layers are blended
+  // over the first opaque ancestor. The fast box must be opaque, or AI Studio's
+  // own placeholder would show through it.
   function opaqueBg(start) {
-    for (let n = start; n; n = n.parentElement) {
-      const c = getComputedStyle(n).backgroundColor;
-      if (!isTransparent(c)) return c;
+    const layers = [];
+    let base = null;
+    for (let n = start; n && n.nodeType === 1; n = n.parentElement) {
+      const c = rgba(getComputedStyle(n).backgroundColor);
+      if (c[3] >= 0.99) { base = c; break; }
+      if (c[3] >= 0.01) layers.push(c);
     }
-    return matchMedia('(prefers-color-scheme: dark)').matches ? 'rgb(30, 31, 32)' : 'rgb(255, 255, 255)';
+    let [r, g, b] = base || (darkMQ.matches ? [30, 31, 32] : [255, 255, 255]);
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const [lr, lg, lb, a] = layers[i];
+      r = lr * a + r * (1 - a); g = lg * a + g * (1 - a); b = lb * a + b * (1 - a);
+    }
+    return `rgb(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)})`;
   }
 
   function luminance(c) {
-    const m = String(c).match(/[\d.]+/g);
-    if (!m || m.length < 3) return 0;
-    const [r, g, b] = m.map(Number);
+    const [r, g, b] = rgba(c);
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  // ===========================================================================
+  // Chat turns. Normally <ms-chat-turn>. If AI Studio renames it, the turns are
+  // found by layout: the outermost run of same-tag siblings in the chat area above
+  // the prompt box. Those get [data-asf-turn], which content.css treats the same.
+  // ===========================================================================
+
+  let fbList = null, fbTag = '', fbTurns = [], fbChildCount = -1, fbProbeAt = -Infinity;
+
+  function getTurns() {
+    if (nativeTurns.length) {
+      if (fbList) clearFallbackTurns();
+      return nativeTurns;
+    }
+    updateFallbackTurns();
+    return fbTurns;
+  }
+
+  function clearFallbackTurns() {
+    for (const t of fbTurns) { t.removeAttribute('data-asf-turn'); t.removeAttribute('data-asf-old'); }
+    fbList = null; fbTag = ''; fbTurns = []; fbChildCount = -1;
+  }
+
+  function updateFallbackTurns() {
+    if (fbList && !fbList.isConnected) clearFallbackTurns();
+    if (!fbList) {
+      // A new chat has no turns yet, just a welcome screen whose cards aren't turns.
+      if (isNewChatPath(lastPath) || performance.now() - fbProbeAt < 3000) return;
+      fbProbeAt = performance.now();
+      const found = findTurnsByLayout();
+      if (!found) return;
+      fbList = found.list; fbTag = found.tag;
+      if (DEBUG) log('chat turns found by layout:', fbTag.toLowerCase(), 'in', fbList);
+    }
+    // Unchanged if the child count is the same and the last turn is still in place.
+    if (fbList.childElementCount === fbChildCount && (!fbTurns.length || fbTurns[fbTurns.length - 1].parentElement === fbList)) return;
+    fbChildCount = fbList.childElementCount;
+    const p = getPrompt();
+    const next = [];
+    for (const c of fbList.children) {
+      if (c.tagName !== fbTag || c.matches(OWN_UI) || (p && c.contains(p))) continue;
+      if (!c.hasAttribute('data-asf-turn')) c.setAttribute('data-asf-turn', '');
+      next.push(c);
+    }
+    for (const t of fbTurns) if (t.parentElement !== fbList) { t.removeAttribute('data-asf-turn'); t.removeAttribute('data-asf-old'); }
+    fbTurns = next;
+  }
+
+  function findTurnsByLayout() {
+    if (!document.body) return null;
+    const p = getPrompt();
+    const pr = p && (box && box.isConnected ? box : p).getBoundingClientRect();
+    const x = pr && pr.width ? pr.left + pr.width / 2 : window.innerWidth / 2;
+    const bottom = pr && pr.width ? pr.top - 8 : window.innerHeight * 0.8;
+    let best = null;
+    for (const f of [0.5, 0.25, 0.75, 0.9]) {
+      const y = bottom * f;
+      if (y < 1) continue;
+      for (const hit of document.elementsFromPoint(x, y)) {
+        if (hit.closest(OWN_UI)) continue;
+        const found = outermostRepeat(hit, p);
+        if (found && (!best || found.count > best.count)) best = found;
+        break;
+      }
+    }
+    return best;
+  }
+
+  // Walks up from `node` and returns the outermost ancestor level that is one of
+  // 3+ same-tag, full-width, vertically stacked siblings, stopping at the level
+  // that holds the prompt box.
+  function outermostRepeat(node, p) {
+    let found = null;
+    for (let n = node; n && n.parentElement && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      if (p && n.contains(p)) break;
+      const parent = n.parentElement;
+      if (parent.childElementCount < 3) continue;
+      let same = 0, first = null, last = null;
+      for (const c of parent.children) if (c.tagName === n.tagName) { same++; if (!first) first = c; last = c; }
+      if (same < 3 || same < parent.childElementCount * 0.5) continue;
+      const r = n.getBoundingClientRect();
+      if (r.width < 200 || r.height < 16) continue;
+      if (first.getBoundingClientRect().top >= last.getBoundingClientRect().top) continue; // a row, not a stack
+      found = { list: parent, tag: n.tagName, count: same };
+    }
+    return found;
   }
 
   // ===========================================================================
@@ -207,7 +357,7 @@
 
   let nodeCount = 0, nodeCountAt = -Infinity;
   function isLongChat() {
-    if (turns.length >= S.longTurns) return true;
+    if (getTurns().length >= S.longTurns) return true;
     const now = performance.now();
     if (now - nodeCountAt > 5000) { nodeCount = document.getElementsByTagName('*').length; nodeCountAt = now; }
     return nodeCount >= S.longNodes;
@@ -228,7 +378,7 @@
     if (writing || e.button !== 0 || !e.isTrusted) return;
     const t = e.target && e.target.closest ? e.target.closest('textarea, [contenteditable="true"]') : null;
     if (!t) return;
-    if (DEBUG) log('mousedown on a text box', { isPrompt: isPromptEl(t), redirect: shouldRedirect(), turns: turns.length });
+    if (DEBUG) log('mousedown on a text box', { isPrompt: isPromptEl(t), redirect: shouldRedirect(), turns: getTurns().length });
     if (!isPromptEl(t) || !shouldRedirect()) return;
     e.preventDefault(); // keep focus out of the slow box
     e.stopImmediatePropagation();
@@ -356,7 +506,7 @@
     resetMeasure();
   }
 
-  const placeholderFor = (native) => `⚡ Fast compose · ${native || 'Start typing a prompt'}`;
+  const placeholderFor = (native) => `Fast compose · ${native || 'Start typing a prompt'}`;
 
   // ---------------------------------------------------------------------------
   // Look: copy AI Studio's colors, corners and font
@@ -548,6 +698,7 @@
   // ---------------------------------------------------------------------------
 
   let lastGeom = '', lastBorders = '', lastPad = '';
+  let rootRect = null, cover = null; // last geometry we set, so nothing has to read it back from the page
   function layout() {
     if (!panelOpen() || !look) return;
     const vw = window.innerWidth, vh = window.innerHeight;
@@ -616,7 +767,9 @@
       lastGeom = geom;
       Object.assign(root.style, { left: Math.round(left) + 'px', width: Math.round(width) + 'px', top: Math.round(top) + 'px', height: h + 'px', bottom: 'auto' });
     }
-    updateCatcher({ left, top, right: left + width, bottom: bottomY });
+    rootRect = { left: Math.round(left), top };
+    cover = { left, top, right: left + width, bottom: bottomY };
+    updateCatcher();
     if (toast && !toast.hidden) positionToast();
     if (menu && !menu.hidden) positionMenu();
   }
@@ -629,17 +782,24 @@
   // ---------------------------------------------------------------------------
 
   let lastCatch = '';
-  function updateCatcher(cover) {
+  const runIsStop = () => !!runBtn && runBtn.isConnected && isBusy(runBtn);
+  function updateCatcher() {
     const r = region && region.run;
-    const overlaps = r && r.left < cover.right && r.right > cover.left && r.top < cover.bottom && r.bottom > cover.top;
-    const show = panelOpen() && !!ta && !!ta.value.trim() && !!r && !overlaps && !!runBtn && runBtn.isConnected && !isBusy(runBtn);
+    const overlaps = r && cover && r.left < cover.right && r.right > cover.left && r.top < cover.bottom && r.bottom > cover.top;
+    // While the model responds the button is Stop: leave it alone so it can be clicked.
+    const show = panelOpen() && !!ta && !!ta.value.trim() && !!r && !!cover && !overlaps && !!runBtn && runBtn.isConnected && !isBusy(runBtn);
     if (!show) {
       if (catcher) catcher.hidden = true;
       return;
     }
     if (!catcher) {
       catcher = el('div', { id: 'asf-catch', title: 'Run (Ctrl+Enter)' });
-      catcher.addEventListener('click', (e) => { e.preventDefault(); send(); });
+      catcher.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (runIsStop()) { catcher.hidden = true; runBtn.click(); return; } // you clicked Stop: pass it on
+        send();
+      });
+      catcher.addEventListener('pointerenter', () => { if (runIsStop()) catcher.hidden = true; });
       isolateEvents(catcher);
       document.body.appendChild(catcher);
     }
@@ -730,10 +890,9 @@
 
   let toastTimer = 0;
   function positionToast() {
-    if (panelOpen()) {
-      const r = root.getBoundingClientRect();
-      toast.style.left = Math.round(r.left + 12) + 'px';
-      toast.style.bottom = Math.round(window.innerHeight - r.top + 8) + 'px';
+    if (panelOpen() && rootRect) {
+      toast.style.left = (rootRect.left + 12) + 'px';
+      toast.style.bottom = Math.round(window.innerHeight - rootRect.top + 8) + 'px';
     } else {
       toast.style.left = '16px';
       toast.style.bottom = '16px';
@@ -857,9 +1016,9 @@
       const dt = new DataTransfer();
       files.forEach((f) => dt.items.add(f));
       p.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-      setStatus(`Forwarded ${files.length} file(s). If nothing attached, use the + button below.`);
+      setStatus(`Forwarded ${files.length} file(s). If nothing was attached, use AI Studio's + button.`);
     } catch (_) {
-      setStatus('Attach files with the + button below', true);
+      setStatus("Attach files with AI Studio's + button", true);
     }
   }
 
@@ -907,7 +1066,7 @@
       const b = findRunButton(prompt);
       if (!b) continue;
       if (isBusy(b)) return 'busy';
-      if (!b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; }
+      if (!isDisabled(b)) { b.click(); return 'clicked'; }
     }
     // Last resort: AI Studio's Ctrl+Enter shortcut.
     writing = true;
@@ -919,7 +1078,7 @@
     return 'key';
   }
 
-  let sending = false;
+  let sending = false, lastSendAt = -Infinity;
   async function send() {
     if (sending || !ta) return;
     const text = ta.value;
@@ -930,13 +1089,23 @@
     sending = true;
     try {
       if (!writeNative(p, text)) { setStatus("Couldn't write into AI Studio's box. Your text is kept.", true); return; }
+      lastSendAt = performance.now();
       ta.value = '';
       resetMeasure();
       onInput();
       saveDraftNow();
       const r = await clickRun(p);
-      if (r === 'busy') setStatus("The model is still responding. Your text is in AI Studio's box; press Run when it finishes.", true);
-      else if (r === 'key') setStatus('Inserted. Run button not found, so Ctrl+Enter was tried.', true);
+      if (r === 'busy') {
+        // The model started responding in the meantime. Take the text back.
+        if (readNative(p) === text) writeNative(p, '');
+        ta.value = ta.value ? text.replace(/\s*$/, '') + '\n' + ta.value : text;
+        resetMeasure();
+        onInput();
+        saveDraftNow();
+        setStatus('The model is still responding. Your text is kept; send again when it finishes.', true);
+      } else if (r === 'key') {
+        setStatus('Inserted. Run button not found, so Ctrl+Enter was tried.', true);
+      }
     } finally {
       sending = false;
     }
@@ -947,24 +1116,28 @@
   // Drafts (saved per chat in chrome.storage.local, never leave the browser)
   // ===========================================================================
 
+  // Drafts are keyed by `lastPath`, the chat this script last saw, not by
+  // location.pathname: the URL changes up to a second before onRoute() runs, and
+  // a save in between must not land in the next chat.
   let draftTimer = 0, pendingDraft = null;
-  const draftKey = () => 'draft:' + location.pathname;
+  const draftKey = (path) => 'draft:' + (path || lastPath);
 
   function saveDraftSoon() {
     clearTimeout(draftTimer);
-    draftTimer = setTimeout(saveDraftNow, 400);
+    draftTimer = setTimeout(() => saveDraftNow(), 400);
   }
 
-  function saveDraftNow() {
+  function saveDraftNow(path) {
     clearTimeout(draftTimer);
     if (!ta) return;
-    const key = draftKey(), val = ta.value;
+    const key = draftKey(path), val = ta.value;
     safe(() => (val ? chrome.storage.local.set({ [key]: val }) : chrome.storage.local.remove(key)));
   }
 
   function loadDraft() {
-    const key = draftKey();
+    const path = lastPath, key = draftKey(path);
     safe(() => chrome.storage.local.get(key, (r) => {
+      if (path !== lastPath) return; // moved on to another chat meanwhile
       const v = r && r[key];
       if (!v) return;
       if (!ta) { pendingDraft = v; return; }
@@ -980,11 +1153,15 @@
   function markTurns(force) {
     // Counting turns walks a huge DOM, so skip it when there's nothing to hide or un-hide.
     if (!S.hideOld && markedCount === 0) { updatePill(0); return; }
+    const turns = getTurns();
     const n = turns.length;
-    if (!force && n === lastTurnCount) return;
-    lastTurnCount = n;
     const active = S.hideOld && !showAllOnce;
     const keep = Math.max(1, S.keepTurns | 0);
+    // Same count and the newest hidden turn still marked: nothing changed. AI Studio
+    // can re-render turns without changing the count, so the count alone isn't enough.
+    const probe = n - keep - 1;
+    if (!force && n === lastTurnCount && (!active || probe < 0 || turns[probe].hasAttribute('data-asf-old'))) return;
+    lastTurnCount = n;
     let marked = 0;
     for (let i = 0; i < n; i++) {
       const t = turns[i];
@@ -1014,6 +1191,7 @@
 
   // Launcher and pill colors, from the page's light/dark look.
   function applyPalette(node) {
+    if (!node || !document.body) return;
     const dark = luminance(opaqueBg(document.body)) < 128;
     const P = dark ? { bg: '#2d2f33', fg: '#e3e3e3', border: '#3c4043' } : { bg: '#f1f3f4', fg: '#1f1f1f', border: '#dadce0' };
     for (const [k, v] of Object.entries(P)) node.style.setProperty('--asf-' + k, v);
@@ -1023,19 +1201,53 @@
   // Navigation and upkeep
   // ===========================================================================
 
-  let lastPath = location.pathname;
+  // A new chat gets its own URL right after it's first sent. Text typed there moves with it.
+  const isNewChatPath = (path) => /new_chat/.test(path) || /^\/(prompts\/?)?$/.test(path);
+
   function onRoute() {
-    if (ta && ta.value) saveDraftNow(); // text being typed carries over to the new chat
-    lastPath = location.pathname;
+    const from = lastPath, to = location.pathname;
+    pendingDraft = null;
+    if (ta) {
+      if (isNewChatPath(from) && performance.now() - lastSendAt < 30000) {
+        if (ta.value) saveDraftNow(to); // an empty box mustn't erase a draft saved for `to`
+        safe(() => chrome.storage.local.remove(draftKey(from)));
+      } else {
+        saveDraftNow(from); // each chat keeps its own draft
+        ta.value = '';
+        resetMeasure();
+        if (panelOpen()) onInput();
+      }
+    }
+    lastPath = to;
     bypass = false;
     showAllOnce = false;
     promptCache = null;
     lastTurnCount = -1;
+    if (fbList) clearFallbackTurns();
+    fbProbeAt = -Infinity;
     applySettings();
     loadDraft();
   }
 
-  window.addEventListener('resize', () => { if (panelOpen()) refreshLook(); }, { passive: true });
+  let resizePending = false;
+  window.addEventListener('resize', () => {
+    if (!panelOpen() || resizePending) return;
+    resizePending = true;
+    requestAnimationFrame(() => { resizePending = false; refreshLook(); });
+  }, { passive: true });
+
+  // Light/dark switches (AI Studio's own setting or the system's) recolor our UI.
+  let themeKey = '';
+  function checkTheme() {
+    const key = document.documentElement.className + '|' + (document.body ? document.body.className : '') + '|' + darkMQ.matches;
+    if (key === themeKey) return;
+    const first = !themeKey;
+    themeKey = key;
+    if (first) return;
+    applyPalette(launcher);
+    applyPalette(pill);
+    refreshLook();
+  }
 
   // Only scrolls that can move AI Studio's input box matter. The chat list scrolling,
   // which happens constantly while a reply streams in, doesn't.
@@ -1047,13 +1259,16 @@
 
   setInterval(() => {
     if (location.pathname !== lastPath) onRoute();
+    if (!nativeTurns.length && S.skipOffscreen) getTurns(); // keep layout-found turns marked
     markTurns(false);
     if (S.composer) ensureLauncher();
+    checkTheme();
     if (panelOpen()) {
       // AI Studio may re-render its box (new chat, layout change). Re-attach if so.
       if (!look || !look.p || !look.p.isConnected || !box || !box.isConnected) { syncLook(); layout(); }
       else scheduleMeasure(false);
       absorbNative();
+      updateCatcher(); // Run may have turned into Stop, or back
     }
   }, 1000);
 
@@ -1074,12 +1289,15 @@
     const p = getPrompt(true);
     const rb = p ? findRunButton(p) : null;
     const bx = p ? findBox(p) : null;
+    fbProbeAt = -Infinity; // look again now
+    const turns = getTurns();
     reply({
       turns: turns.length,
+      turnSource: nativeTurns.length ? TURN_TAG : turns.length ? `found by layout (<${fbTag.toLowerCase()}>)` : null,
       nodes: document.getElementsByTagName('*').length,
       prompt: p ? describe(p) : null,
       box: bx && bx !== p ? describe(bx) : null,
-      run: rb ? labelOf(rb).slice(0, 40) : null,
+      run: rb ? labelOf(rb).slice(0, 40) + (isBusy(rb) ? '  (busy: Stop)' : '') : null,
       long: isLongChat(),
     });
   }));

@@ -89,7 +89,7 @@ chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
       return;
     }
     $('diag').textContent = [
-      `Chat turns found: ${r.turns}${r.turns === 0 ? '  (turn selector may be outdated)' : ''}`,
+      `Chat turns found: ${r.turns}${r.turns === 0 ? '  (turn selector may be outdated)' : r.turnSource && r.turnSource !== 'ms-chat-turn' ? `  (${r.turnSource})` : ''}`,
       `DOM nodes:        ${r.nodes.toLocaleString()}`,
       `Long chat:        ${r.long ? 'yes' : 'no'}`,
       `Prompt box:       ${r.prompt || 'NOT FOUND'}`,
