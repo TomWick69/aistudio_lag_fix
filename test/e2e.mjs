@@ -10,6 +10,7 @@
 
 import puppeteer from 'puppeteer';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CSP, NATIVE_PLACEHOLDER, mockPage } from './mock-page.mjs';
@@ -29,7 +30,7 @@ fs.mkdirSync(SHOTS, { recursive: true });
 // ---------------------------------------------------------------- tiny harness
 const results = [];
 const errors = [];
-const check = (name, ok, detail = '') => results.push({ ok: !!ok, name, detail });
+const check = (name, ok, detail = '') => { results.push({ ok: !!ok, name, detail }); if (process.env.VERBOSE) console.log(`${ok ? 'pass' : 'FAIL'}  ${name}${ok ? '' : '   ' + String(detail).slice(0, 300)}`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const near = (a, b, tol = 1.5) => Math.abs(a - b) <= tol;
 function report() {
@@ -115,7 +116,197 @@ const shiftEnter = async (page) => { await page.keyboard.down('Shift'); await pa
 const nav = (page, p) => page.evaluate((p) => history.pushState({}, '', p), p); // in-app navigation, like AI Studio's sidebar
 const altQ = async (page) => { await page.keyboard.down('Alt'); await page.keyboard.press('KeyQ'); await page.keyboard.up('Alt'); };
 const setNative = (page, v) => page.evaluate((v) => { document.querySelector('ms-prompt-input-wrapper textarea').value = v; }, v);
+// Turns that take space in the chat; turns marked hidden (and given hidden="until-found").
+const turnState = (page) => page.evaluate(() => {
+  const all = [...document.querySelectorAll('ms-chat-turn')];
+  return {
+    shown: all.filter((t) => t.getBoundingClientRect().height > 0).length,
+    marked: all.filter((t) => t.hasAttribute('data-asf-old')).length,
+    untilFound: all.filter((t) => t.getAttribute('hidden') === 'until-found').length,
+    boxes: all.filter((t) => t.hasAttribute('data-asf-old') && getComputedStyle(t).display !== 'none').length, // hidden, but findable
+    firstShown: all.findIndex((t) => t.getBoundingClientRect().height > 0),
+    total: all.length,
+  };
+});
+const pillText = (page) => page.evaluate(() => { const p = document.querySelector('#asf-pill'); return p && !p.hidden ? p.textContent : null; });
+// Where turn i sits relative to the top of the chat's scroll area (0: at the top).
+const turnTop = (page, i) => page.evaluate((i) => {
+  const t = document.querySelectorAll('ms-chat-turn')[i], sc = document.querySelector('ms-autoscroll-container');
+  return Math.round(t.getBoundingClientRect().top - sc.getBoundingClientRect().top);
+}, i);
 const shot = (page, name, clip) => page.screenshot({ path: path.join(SHOTS, `${BROWSER}-${name}.png`), ...(clip ? { clip } : {}) });
+
+// ---------------------------------------------------------------- hidden older turns
+// "Hide older turns" on, 40 turns, the last 12 kept. `ext` is an extension page
+// (Chrome), for the popup's counts and to turn the setting off at the end; null in
+// Firefox, where automation can't open extension pages.
+async function hiddenTurnsSuite(page, ext) {
+  await page.bringToFront(); // a background tab doesn't render, so IntersectionObserver never reports
+  await open(page, 'minimap');
+  await sleep(300);
+  const rehide = async () => { // back to the start: 28 hidden
+    for (let i = 0; i < 3 && !((await pillText(page)) || '').startsWith('28 older'); i++) { await page.click('#asf-pill'); await sleep(150); }
+  };
+  const at = async (i) => Math.abs(await turnTop(page, i)) <= 2;
+
+  let st = await turnState(page);
+  check('hidden turns: the 28 older take no space and get hidden="until-found"; the last 12 stay',
+    st.shown === 12 && st.marked === 28 && st.untilFound === 28 && st.firstShown === 28 && st.boxes === 0 && ((await pillText(page)) || '').startsWith('28 older'),
+    JSON.stringify(st));
+
+  // Ctrl+F: hidden turns get a box find can search, still taking no space. A click ends it.
+  const ctrlF = async () => { await page.keyboard.down('Control'); await page.keyboard.press('KeyF'); await page.keyboard.up('Control'); };
+  await ctrlF();
+  await sleep(100);
+  const finding = await turnState(page);
+  const ioSeen = () => page.evaluate(async () => {
+    const sc = document.querySelector('ms-autoscroll-container');
+    sc.scrollTop = 0;
+    const hidden = [...document.querySelectorAll('ms-chat-turn[data-asf-old]')];
+    return Promise.all([null, sc].map((root) => new Promise((r) => {
+      const o = new IntersectionObserver((es) => { o.disconnect(); r(es.filter((e) => e.isIntersecting).length); }, { root });
+      hidden.forEach((t) => o.observe(t));
+    })));
+  });
+  const seenFinding = await ioSeen();
+  await page.mouse.click(5, 5);
+  await sleep(100);
+  const after = await turnState(page);
+  check('hidden turns: Ctrl+F gives them a box find can search, still no space; a click takes it away',
+    finding.boxes === 28 && finding.shown === 12 && after.boxes === 0, JSON.stringify([finding, after]));
+  const seen = await ioSeen();
+  check('hidden turns: no IntersectionObserver sees them, even at the top of the chat (also while finding)',
+    seen[0] === 0 && seen[1] === 0 && seenFinding[0] === 0 && seenFinding[1] === 0, JSON.stringify([seen, seenFinding]));
+
+  if (ext) {
+    await page.bringToFront();
+    await ext.reload(); // the popup asks the active tab
+    await sleep(800);
+    const diag = await ext.$eval('#diag', (e) => e.textContent);
+    check('popup: This tab counts the hidden turns', /Turns hidden: +28 /.test(diag), diag);
+    await page.bringToFront();
+  }
+
+  // Something scrolls to an element inside a hidden turn (a table of contents, a link
+  // handler): page.js shows that turn and every later one first.
+  // From the bottom of the chat, so a scroll has to happen. The turn is the first one
+  // shown, so it lands at the top of the chat: the scroll area's top, or up to its
+  // padding below it (browsers differ by a few pixels).
+  await page.evaluate(() => { const sc = document.querySelector('ms-autoscroll-container'); sc.scrollTop = sc.scrollHeight; });
+  await page.evaluate(() => document.querySelectorAll('ms-chat-turn')[20].querySelector('.turn').scrollIntoView({ block: 'start' }));
+  await sleep(200);
+  st = await turnState(page);
+  const top20 = await turnTop(page, 20);
+  check('hidden turns: scrollIntoView on one shows it and every later turn, and lands on it',
+    st.firstShown === 20 && st.shown === 20 && st.untilFound === 20 && top20 >= -10 && top20 <= 20 && ((await pillText(page)) || '').startsWith('20 older'),
+    JSON.stringify({ ...st, top: top20, pill: await pillText(page) }));
+
+  // A new turn arrives: the jump's turns stay shown.
+  await page.evaluate(() => {
+    const t = document.createElement('ms-chat-turn');
+    t.textContent = 'a new reply';
+    document.querySelector('ms-autoscroll-container').appendChild(t);
+  });
+  await sleep(1300); // the 1 s upkeep
+  st = await turnState(page);
+  check('hidden turns: after a jump, a new reply keeps the shown turns shown', st.total === 41 && st.firstShown === 20 && st.marked === 20, JSON.stringify(st));
+  await page.evaluate(() => { const ts = document.querySelectorAll('ms-chat-turn'); ts[ts.length - 1].remove(); });
+
+  // Switching chats hides them again.
+  await nav(page, '/prompts/minimap-b');
+  await sleep(500);
+  st = await turnState(page);
+  check('hidden turns: switching chats hides them again', st.marked === 28 && st.firstShown === 28, JSON.stringify(st));
+
+  // A link to an element in a hidden turn (fragment navigation): the browser fires
+  // "beforematch", as it does for Ctrl+F.
+  await page.evaluate(() => { location.hash = 'turn-15'; });
+  await sleep(300);
+  st = await turnState(page);
+  check('hidden turns: a link into one shows it ("beforematch", as with Ctrl+F) and lands on it',
+    st.firstShown === 15 && st.untilFound === 15 && (await at(15)), JSON.stringify({ ...st, top: await turnTop(page, 15) }));
+
+  // Find in page. Firefox's window.find works like Ctrl+F; Chrome's doesn't reveal
+  // hidden="until-found" (only real Ctrl+F does), so the link test above stands in for it.
+  if (BROWSER === 'firefox') {
+    await rehide();
+    await ctrlF();
+    const found = await page.evaluate(() => { getSelection().removeAllRanges(); return window.find('turn9marker', false, false, true); }); // wrap around
+    await sleep(300);
+    st = await turnState(page);
+    check('hidden turns: find in page finds text in one and shows it', found && st.firstShown === 9, JSON.stringify({ found, ...st }));
+  }
+
+  // AI Studio's navigation, one item per turn, scrolling some other way than
+  // scrollIntoView: the click shows the turn before the navigation's own handler runs.
+  await rehide();
+  await page.evaluate(() => navSetup(1, 'offset'));
+  await page.click('ms-prompt-scrollbar button:nth-child(8)'); // turn 7
+  await sleep(300);
+  st = await turnState(page);
+  check('hidden turns: AI Studio\'s navigation (one item per turn) jumps to one, shown',
+    st.firstShown === 7 && (await at(7)) && (await stats(page)).navTargetShown === true, JSON.stringify({ ...st, top: await turnTop(page, 7), nav: (await stats(page)).navTargetShown }));
+
+  // One item per two turns: shown from a little before the likely turn.
+  await rehide();
+  await page.evaluate(() => navSetup(2, 'offset'));
+  await page.click('ms-prompt-scrollbar button:nth-child(6)'); // turn 10
+  await sleep(300);
+  st = await turnState(page);
+  check('hidden turns: navigation with fewer items than turns still lands on the turn',
+    st.firstShown >= 6 && st.firstShown < 10 && (await at(10)) && (await stats(page)).navTargetShown === true, JSON.stringify({ ...st, top: await turnTop(page, 10) }));
+
+  // The usual case: navigation that scrolls with scrollIntoView.
+  await rehide();
+  await page.evaluate(() => navSetup(1));
+  await page.click('ms-prompt-scrollbar button:nth-child(4)'); // turn 3
+  await sleep(300);
+  st = await turnState(page);
+  check('hidden turns: AI Studio\'s navigation (scrollIntoView) jumps to one, shown', st.firstShown === 3 && (await at(3)), JSON.stringify({ ...st, top: await turnTop(page, 3) }));
+
+  // The same with the click fallback out of the way (a click that isn't trusted is
+  // ignored by it): page.js alone shows the turn, before the scroll.
+  await rehide();
+  await page.evaluate(() => document.querySelectorAll('ms-prompt-scrollbar button')[12].click()); // turn 12
+  await sleep(300);
+  st = await turnState(page);
+  check('hidden turns: navigation by scrollIntoView works through page.js alone', st.firstShown === 12 && (await at(12)) && (await stats(page)).navTargetShown === false, JSON.stringify({ ...st, top: await turnTop(page, 12) }));
+
+  // The pill: Show all, then hide again.
+  await rehide();
+  await page.click('#asf-pill');
+  await sleep(200);
+  const all = await turnState(page);
+  await page.click('#asf-pill');
+  await sleep(200);
+  st = await turnState(page);
+  check('hidden turns: the pill shows all, then hides them again', all.shown === 40 && all.untilFound === 0 && st.marked === 28, JSON.stringify([all, st]));
+
+  if (ext) {
+    await ext.evaluate(() => chrome.storage.sync.set({ hideOld: false }));
+    await sleep(400);
+    st = await turnState(page);
+    check('hidden turns: turning the setting off leaves no hidden or until-found turns', st.shown === 40 && st.marked === 0 && st.untilFound === 0, JSON.stringify(st));
+
+    // All 40 shown, at the top of the chat. The browser draws turns some way past the
+    // screen (how far is up to it), so: every turn 3+ screens away must count as
+    // skipped, and no turn on screen may.
+    await page.evaluate(() => { document.querySelector('ms-autoscroll-container').scrollTop = 0; });
+    await sleep(300);
+    await ext.reload();
+    await sleep(800);
+    const diag = await ext.$eval('#diag', (e) => e.textContent);
+    const skipped = +((diag.match(/Turns skipped: +(\d+)/) || [])[1] ?? -1);
+    const bounds = await page.evaluate(() => {
+      const v = document.querySelector('ms-autoscroll-container').getBoundingClientRect();
+      const rs = [...document.querySelectorAll('ms-chat-turn')].map((t) => t.getBoundingClientRect());
+      return { far: rs.filter((r) => r.top > v.bottom + 3 * v.height).length, offscreen: rs.filter((r) => r.top > v.bottom || r.bottom < v.top).length };
+    });
+    check('popup: This tab counts the off-screen turns that skip rendering',
+      bounds.far > 0 && skipped >= bounds.far && skipped <= bounds.offscreen, JSON.stringify({ skipped, ...bounds }));
+    await page.bringToFront();
+  }
+}
 
 // ---------------------------------------------------------------- tests
 let exitCode = 0;
@@ -409,19 +600,15 @@ try {
     await sleep(300);
     await page.bringToFront();
     await sleep(1500);
-    const hidden = await page.evaluate(() => {
-      const all = [...document.querySelectorAll('ms-chat-turn')];
-      const pill = document.querySelector('#asf-pill');
-      return { shown: all.filter((t) => getComputedStyle(t).display !== 'none').length, total: all.length, pill: pill && !pill.hidden ? pill.textContent : null };
-    });
+    const hidden = { ...(await turnState(page)), pill: await pillText(page) };
     check('popup: Hide older turns keeps the last 12', hidden.shown === 12 && !!hidden.pill, JSON.stringify(hidden));
     await popup.bringToFront();
     await toggle('hideOld');
     await sleep(300);
     await page.bringToFront();
     await sleep(1500);
-    const unhidden = await page.evaluate(() => [...document.querySelectorAll('ms-chat-turn')].filter((t) => getComputedStyle(t).display !== 'none').length);
-    check('popup: turning it off shows all turns again', unhidden === 40, unhidden);
+    const unhidden = await turnState(page);
+    check('popup: turning it off shows all turns again', unhidden.shown === 40 && unhidden.marked === 0, JSON.stringify(unhidden));
 
     await popup.bringToFront();
     await toggle('skipOffscreen');
@@ -441,6 +628,15 @@ try {
     await sleep(300);
     check('popup: turning blocking off lets CountTokens through', (await countTokens()) === 'sent');
     await popup.close();
+    await page.bringToFront();
+  }
+
+  if (BROWSER === 'chrome') {
+    const ext = await browser.newPage();
+    await ext.goto(`chrome-extension://${extId}/popup.html`);
+    await ext.evaluate(() => chrome.storage.sync.set({ hideOld: true }));
+    await hiddenTurnsSuite(page, ext);
+    await ext.close();
     await page.bringToFront();
   }
 
@@ -671,6 +867,21 @@ try {
   await sleep(200);
   const libBox = await page.evaluate(() => !!document.querySelector('#asf-root:not([hidden])'));
   check('library page: no rows taken for chat turns, no ✎, no Alt+Q box', lib.marked === 0 && !lib.launcher && !libBox, JSON.stringify({ ...lib, libBox }));
+
+  // Firefox automation can't open extension pages to change a setting, so the
+  // hidden-turns tests run on a copy of the build that hides older turns by default.
+  if (BROWSER === 'firefox') {
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'asf-test-'));
+    fs.cpSync(EXT, copy, { recursive: true });
+    const js = path.join(copy, 'content.js');
+    const src = fs.readFileSync(js, 'utf8');
+    if (!src.includes('hideOld: false,')) throw new Error('content.js DEFAULTS changed: update the Firefox hidden-turns setup');
+    fs.writeFileSync(js, src.replace('hideOld: false,', 'hideOld: true,'));
+    await browser.uninstallExtension(extId);
+    await browser.installExtension(copy);
+    await hiddenTurnsSuite(page, null);
+    fs.rmSync(copy, { recursive: true, force: true });
+  }
 
   // __bidi_args errors come from Puppeteer's own WebDriver BiDi plumbing in Firefox, not from the extension.
   // ERR_BLOCKED_BY_CLIENT: the CountTokens request the blocking test blocks on purpose.

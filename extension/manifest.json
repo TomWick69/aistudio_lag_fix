@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AI Studio Lag Fix",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Lag-free typing in long Google AI Studio chats: a fast compose box over the prompt, plus off-screen render skipping.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -34,6 +34,12 @@
       "matches": ["https://aistudio.google.com/*"],
       "css": ["content.css"],
       "run_at": "document_start"
+    },
+    {
+      "matches": ["https://aistudio.google.com/*"],
+      "js": ["page.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
     },
     {
       "matches": ["https://aistudio.google.com/*"],

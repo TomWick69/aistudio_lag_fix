@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0
+
+Hidden turns stay in reach, the popup counts what's hidden and skipped, and streaming was measured.
+
+- **Jumping to a hidden turn shows it.** With **Hide older turns** on, clicking a dot in AI Studio's chat navigation, following a link, or another script's table of contents used to scroll nowhere. Now the turn appears, with every turn after it, and the scroll lands on it. A small script in the page's own world (`page.js`) sees `scrollIntoView` calls on hidden turns. A click on AI Studio's navigation (`ms-prompt-scrollbar`) also shows the turn before AI Studio scrolls, for navigation that scrolls some other way. Switching chats hides them again, and the pill still offers **Show all**.
+- **Ctrl+F finds text in hidden turns.** Hidden turns get `hidden="until-found"`. When find matches text in one, the browser fires `beforematch`, and the turn appears with the ones after it. This works when find is opened with `Ctrl+F`, `Cmd+F` or `F3`, in Chrome and in Firefox 139+.
+- **Hidden turns cost nothing.** They're `display: none`, as before, except while find may be open. Then they get a zero-size box, out of the flow, whose contents are never drawn, so find can search them. No IntersectionObserver sees them in either state, so AI Studio won't render them as if they were on screen.
+- **The popup counts hidden and skipped turns.** **This tab** shows how many turns are hidden, and how many the browser is skipping because they're off-screen. They're counted when the popup opens, with a check that doesn't make the browser style what it skips. A plain check took 117 ms on 500 turns; this one takes under 1 ms.
+- **Streaming benchmark** (`npm run bench`). It streams a reply into a 500-turn mock chat and measures the style and layout each chunk forces. In Chrome, when each chunk restyles the chat, that drops from 80 ms per chunk (44 visible stutters in 5 s) to 4 ms with the defaults and 2 ms with older turns hidden (no stutters). In Firefox, skipping off-screen turns doesn't save styling, but hiding older turns does: 30 ms to 2 ms. See the README's Streaming section.
+- **Fixed in Firefox:** scrolling to something inside a turn that had only just been shown didn't move. The turn is now drawn at once, for a moment.
+- **Tests:** new checks for all of this, in Chrome and Firefox (90 in Chrome, 76 in Firefox). In Firefox, they run on a copy of the build that hides older turns by default, since Firefox automation can't open the popup. On 1.3.1, ten of the new checks fail.
+
 ## 1.3.1
 
 Fixes the issues 1.3.0 left open.

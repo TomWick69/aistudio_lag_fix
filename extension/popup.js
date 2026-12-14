@@ -127,8 +127,12 @@ chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
     let turnNote = '';
     if (r.turns === 0) turnNote = !r.chatPage ? '  (not a chat page)' : r.newChat ? '  (new chat)' : '  (turn selector may be outdated)';
     else if (r.turnSource && r.turnSource !== 'ms-chat-turn') turnNote = `  (${r.turnSource})`;
+    const hidden = !r.turns ? '0' : r.hideOld ? `${r.hidden}  (older ones)` : '0  (Hide older turns is off)';
+    const skipped = !r.turns ? '0' : r.skipped == null ? '—  (skipping is off)' : `${r.skipped}  (off-screen, not drawn)`;
     $('diag').textContent = [
       `Chat turns found: ${r.turns}${turnNote}`,
+      `Turns hidden:     ${hidden}`,
+      `Turns skipped:    ${skipped}`,
       `Page elements:    ${r.nodes.toLocaleString()}`,
       `Long chat:        ${r.long ? 'yes' : 'no'}`,
       `Prompt box:       ${r.prompt || 'NOT FOUND'}`,

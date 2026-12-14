@@ -22,7 +22,8 @@ Community reports on the same problem: [2M DOM nodes](https://discuss.ai.google.
 
 - **Fast compose box.** You type in an editor that lives in its own tiny `<iframe>`. Keystrokes there never reach AI Studio's page, so none of the three costs above happens while you type. When you send, the text is handed to AI Studio once and its own Run button is pressed.
 - **Off-screen messages skip rendering.** CSS `content-visibility: auto` on chat turns means the browser skips layout and paint for messages that aren't on screen. They stay in the page, so Ctrl+F still finds them in Chromium browsers. This also helps AI Studio's own box and makes long chats open faster. See [Limitations](#limitations) for the trade-offs.
-- **Optional: hide older messages.** Takes all but the last N turns out of rendering. They stay in the chat and in the model's context.
+- **Optional: hide older messages.** Takes all but the last N turns out of the page entirely, so the browser does no work for them at all. They stay in the chat and in the model's context. Jumping to one with AI Studio's chat navigation, a link, or Ctrl+F brings it back, with the turns after it.
+- **Smoother streaming replies.** While a reply streams in, the browser only works on the turns you can see. See [Streaming](#streaming) for measurements.
 - **Optional: block live token counting.** For when you type in AI Studio's own box.
 
 ## Install
@@ -70,6 +71,7 @@ Also:
 - **Compare mode:** the fast box covers whichever prompt box you click, and sends with that box's Run button.
 - **Each new-chat tab keeps its own draft.** A draft left in a new chat by a tab you closed comes back in the next new chat you open.
 - **The ✎ button moves aside** if something clickable, like AI Studio's chat minimap, is under it.
+- **Hidden older turns are still in reach.** Click a dot in AI Studio's chat navigation, follow a link, or search with Ctrl+F (`Cmd+F`, F3), and the hidden turn appears with every turn after it. The pill at the top says how many are still hidden and offers **Show all**. Switching chats hides them again.
 - **Drafts are never lost to a failed send.** If Run can't be pressed, or you switch chats while sending, the text comes back or is kept as that chat's draft.
 
 ### Settings (toolbar icon)
@@ -80,15 +82,16 @@ Also:
 | Enter sends | off | `Enter` sends and `Shift+Enter` starts a new line, as with AI Studio's own setting |
 | Box size | match AI Studio | Width, height, max height before scrolling, text size, Reset |
 | Skip rendering off-screen turns | on | `content-visibility: auto` on `ms-chat-turn` |
-| Hide older turns | off | Keep only the last N turns on screen. Each of your messages and each reply is one turn |
+| Hide older turns | off | Keep only the last N turns on screen. Each of your messages and each reply is one turn. Jumping to a hidden turn, or finding text in it, shows it again |
 | Block live token counting | off | Blocks requests whose URL contains `CountTokens`, including token counts for attachments; the token counter goes stale. Stays on across browser restarts and extension updates |
-| This tab | | Shows what the extension found on the page, which helps when AI Studio changes |
+| This tab | | How many turns are hidden, and how many the browser is skipping because they're off-screen. Also what the extension found on the page, which helps when AI Studio changes |
 
 ## Privacy
 
 - **Nothing leaves your browser.** The extension makes no network requests, has no analytics and collects no data.
 - **What it stores:** settings in `chrome.storage.sync`, and unsent drafts in `chrome.storage.local`, keyed by chat URL. Only the 100 most recent drafts are kept, for up to 60 days.
 - **Where it runs:** only on `https://aistudio.google.com/*`, and the fast box only on chat pages (`/prompts/…`).
+- **One small script runs in the page's own world** ([`extension/page.js`](extension/page.js)), so it can see when something scrolls to a hidden turn. It reads nothing else and sends nothing anywhere.
 - **Permissions:**
   - `storage`, for settings and drafts.
   - `declarativeNetRequest`, only for the optional token-count blocking.
@@ -109,7 +112,27 @@ Also:
   - Turns you haven't scrolled to are sized as an estimate until they're first shown, so the scrollbar can shift a little when you scroll up through a long chat for the first time.
   - Each turn clips anything drawn outside its own box, and `position: fixed` inside a turn is relative to the turn. AI Studio's menus and dialogs aren't affected, because they live outside the turns.
   - Firefox's find-in-page may not find text in turns that haven't been on screen yet. Chromium browsers find it.
-- **Hiding older turns removes them from Ctrl+F.** Skipping off-screen rendering doesn't.
+- **Hidden turns are found by find in page when you open it from the keyboard** (`Ctrl+F`, `Cmd+F`, `F3`). Hidden turns are kept out of the page until then, because keeping them findable all the time costs layout work on every change. If you open find from the browser's menu instead, the extension can't tell, and hidden turns aren't searched: open it with the keyboard, or click **Show all**.
+- **Jumping to a hidden turn depends on how AI Studio's navigation scrolls.** Anything that scrolls with `scrollIntoView`, as AI Studio, links and most table-of-contents scripts do, works. Other scrolling is covered when AI Studio's navigation (`ms-prompt-scrollbar`) has one item per turn; otherwise the turns are shown from a little before the likely one.
+- **In Firefox and Zen, skipping off-screen rendering saves layout but not styling.** Firefox still restyles skipped turns, so a page-wide style change in a long chat stays slow. **Hide older turns** avoids that: Firefox does no work for hidden turns. See [Streaming](#streaming).
+
+## Streaming
+
+`npm run bench` streams a reply into a mock chat of 500 turns (about 51,000 elements, with code blocks) and measures the style and layout work each chunk forces. AI Studio's own JavaScript isn't part of the mock, since the extension can't change it. Two cases: chunks that only add text, and chunks that also change a class on the chat that a style rule depends on, so the browser has to restyle every turn. Medians of 3 runs, 5 s each, 30 ms between chunks, on the development PC:
+
+| Chrome | adds text | restyles the chat | frames over 50 ms (restyle) |
+|---|---|---|---|
+| No extension | 0.9 ms | 80.3 ms | 44 (3.6 s of long tasks in 5 s) |
+| Extension, defaults | 0.6 ms | 4.1 ms | 0 |
+| Extension, hide older turns | 0.3 ms | 2.3 ms | 0 |
+
+| Firefox | adds text | restyles the chat | frames over 50 ms (restyle) |
+|---|---|---|---|
+| No extension | 2 ms | 30 ms | 0 |
+| Extension, defaults | 1 ms | 34 ms | 1 |
+| Extension, hide older turns | 0 ms | 2 ms | 0 |
+
+Firefox measures time in whole milliseconds. Numbers vary from run to run, so compare within one table.
 
 ## Troubleshooting
 
@@ -129,9 +152,10 @@ npm install          # dev dependency: Puppeteer (for tests only)
 npm run build        # → dist/chrome, dist/firefox, and the .zip / .xpi packages
 npm test             # build + end-to-end tests in Chrome
 npm run test:firefox # end-to-end tests in Firefox
+npm run bench        # streaming benchmark in Chrome (bench:firefox for Firefox); see Streaming
 ```
 
-Tests load the built extension into a real browser and drive a mock AI Studio page served at `https://aistudio.google.com/`. The mock uses the same strict CSP and Trusted Types as the real site. It comes in several layouts, including a redesigned, German-language one, to test the fallbacks, compare mode, and a page that isn't a chat. Screenshots go to `test/shots/`. The popup's tests run in Chrome only, because Firefox automation can't open extension pages. Firefox gives script-made paste events an empty clipboard, so the paste tests also run in Chrome only.
+Tests load the built extension into a real browser and drive a mock AI Studio page served at `https://aistudio.google.com/`. The mock uses the same strict CSP and Trusted Types as the real site. It comes in several layouts, including a redesigned, German-language one, to test the fallbacks, compare mode, and a page that isn't a chat. Screenshots go to `test/shots/`. The popup's tests run in Chrome only, because Firefox automation can't open extension pages. In Firefox, the hidden-turns tests run on a copy of the build that hides older turns by default. Firefox gives script-made paste events an empty clipboard, so the paste tests also run in Chrome only.
 
 To use a specific browser binary, set `CHROME_PATH` or `FIREFOX_PATH`. For example, point `FIREFOX_PATH` at `zen.exe` to test in Zen. Otherwise Puppeteer's own browsers are used; install them with `npx puppeteer browsers install chrome` and `npx puppeteer browsers install firefox`.
 
@@ -139,13 +163,14 @@ To use a specific browser binary, set `CHROME_PATH` or `FIREFOX_PATH`. For examp
 extension/          the extension itself (load this folder unpacked while developing)
   manifest.json     one MV3 manifest for both browser families
   content.js        fast compose box, page tweaks, diagnostics
+  page.js           runs in the page's own world: tells content.js when something scrolls to a hidden turn
   content.css       content-visibility rules and the box's styles
   background.js     keeps token-count blocking on across updates; tells drafts which tabs are open
   popup.html/.js    settings
   rules.json        optional CountTokens blocking rule
   icons/
 scripts/build.mjs   dependency-free build: copies, adjusts the manifest per browser, zips
-test/               end-to-end tests and the mock page
+test/               end-to-end tests, the streaming benchmark, and the mock page
 ```
 
 **Publishing to the Firefox add-ons site:** change `browser_specific_settings.gecko.id` in `manifest.json` to an ID you own, such as `aistudio-lag-fix@your-domain`, before submitting.
@@ -155,7 +180,9 @@ test/               end-to-end tests and the mock page
 - **It never touches the main page while you type.** Every keystroke stays inside the iframe. The box's position is measured only when it opens, on window resize, or when AI Studio's box or the column it sits in changes size.
 - **No Angular change detection from the extension.** The script runs in the extension's isolated world, so its listeners and timers aren't patched by the page's `zone.js`.
 - **One layout per keystroke.** Plain typing can only make the text taller, so a single `scrollHeight` read is enough. Pastes, deletions and resizes get a full re-measure.
-- **Little work while a reply streams in.** The scroll listener ignores the chat list scrolling, and the hidden-turns sweep only runs when that feature is on. Window resizes are batched to one re-measure per frame, and the status toast is placed from known geometry instead of reading the page's layout.
+- **Little work while a reply streams in.** The scroll listener ignores the chat list scrolling, and the hidden-turns sweep only runs when that feature is on.
+- **Hidden turns cost nothing.** They're `display: none`, so the browser has no style, layout or IntersectionObserver work for them. Only while find in page may be open do they get a box find can search: zero size, out of the flow, its contents never drawn. `page.js` adds one attribute check per `scrollIntoView` call and no listeners.
+- **Popup counts are taken when you open the popup**, not tracked. Off-screen turns are counted with `checkVisibility({ contentVisibilityAuto: true })`, which doesn't make the browser style what it skips. Window resizes are batched to one re-measure per frame, and the status toast is placed from known geometry instead of reading the page's layout.
 - **Constructed stylesheets.** The extension never uses `innerHTML` or `<style>` tags in the page, so it works under AI Studio's Trusted Types and strict CSP.
 
 ## License

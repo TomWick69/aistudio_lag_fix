@@ -37,7 +37,8 @@
 
   // Every listener on window/document goes through on(), so teardown() can remove them all.
   const ac = new AbortController();
-  const on = (target, type, fn, opts) => target.addEventListener(type, fn, { ...(opts || {}), signal: ac.signal });
+  // opts as for addEventListener: an options object, or `true` for capture.
+  const on = (target, type, fn, opts) => target.addEventListener(type, fn, { ...(opts === true ? { capture: true } : opts || {}), signal: ac.signal });
   const timers = [];
 
   // ===========================================================================
@@ -385,7 +386,7 @@
   }
 
   function clearFallbackTurns() {
-    for (const t of fbTurns) { t.removeAttribute('data-asf-turn'); t.removeAttribute('data-asf-old'); }
+    for (const t of fbTurns) { t.removeAttribute('data-asf-turn'); setOld(t, false); }
     fbList = null; fbTag = ''; fbTurns = []; fbChildCount = -1;
   }
 
@@ -411,7 +412,7 @@
       if (!c.hasAttribute('data-asf-turn')) c.setAttribute('data-asf-turn', '');
       next.push(c);
     }
-    for (const t of fbTurns) if (t.parentElement !== fbList) { t.removeAttribute('data-asf-turn'); t.removeAttribute('data-asf-old'); }
+    for (const t of fbTurns) if (t.parentElement !== fbList) { t.removeAttribute('data-asf-turn'); setOld(t, false); }
     fbTurns = next;
   }
 
@@ -1418,6 +1419,7 @@
   }
 
   function onEditorKey(e) {
+    onFindKey(e); // Ctrl+F in the box: hidden turns become findable
     checkRoute(); // a chat switch must take effect before this key lands
     if (e.key === 'Enter' && !e.isComposing) {
       if (e.ctrlKey || e.metaKey || (S.enterSends && !e.shiftKey && !e.altKey)) { e.preventDefault(); send(); }
@@ -1675,43 +1677,136 @@
   // Hide older turns
   // ===========================================================================
 
-  let lastTurnCount = -1, markedCount = 0;
-  function markTurns(force) {
-    // Counting turns walks a huge DOM, so skip it when there's nothing to hide or un-hide.
-    if (!S.hideOld && markedCount === 0) { updatePill(0); return; }
-    const turns = getTurns();
-    const n = turns.length;
-    const active = S.hideOld && !showAllOnce;
-    const keep = Math.max(1, S.keepTurns | 0);
-    // Same count and the newest hidden turn still marked: nothing changed. AI Studio
-    // can re-render turns without changing the count, so the count alone isn't enough.
-    const probe = n - keep - 1;
-    if (!force && n === lastTurnCount && (!active || probe < 0 || turns[probe].hasAttribute('data-asf-old'))) return;
-    lastTurnCount = n;
-    let marked = 0;
-    for (let i = 0; i < n; i++) {
-      const t = turns[i];
-      const old = active && i < n - keep;
-      if (old !== t.hasAttribute('data-asf-old')) t.toggleAttribute('data-asf-old', old);
-      if (old) marked++;
+  let lastTurnCount = -1, lastLimit = -1, markedCount = 0;
+  // A hidden turn something jumped to (AI Studio's navigation, a link, Ctrl+F):
+  // it and every later turn are shown, until the chat changes.
+  let revealTurn = null, revealIdx = -1;
+
+  // How many of the oldest turns to hide.
+  function hiddenLimit(turns, n) {
+    if (!S.hideOld || showAllOnce || !onChatPage()) return 0;
+    let limit = Math.max(0, n - Math.max(1, S.keepTurns | 0));
+    if (revealTurn) {
+      if (turns[revealIdx] !== revealTurn) revealIdx = revealTurn.isConnected ? Array.prototype.indexOf.call(turns, revealTurn) : -1;
+      if (revealIdx < 0) revealTurn = null; // AI Studio re-rendered it: hide as usual
+      else limit = Math.min(limit, revealIdx);
     }
-    markedCount = marked;
-    updatePill(S.hideOld && onChatPage() ? Math.max(0, n - keep) : 0);
+    return limit;
   }
 
-  function updatePill(hiddenCount) {
-    if (!hiddenCount) { if (pill) pill.hidden = true; return; }
+  // hidden="until-found" lets Ctrl+F find the text of a hidden turn (see content.css).
+  // A `hidden` that AI Studio set itself is left alone.
+  function setOld(t, old) {
+    if (old === t.hasAttribute('data-asf-old')) return;
+    if (old) {
+      t.setAttribute('data-asf-old', '');
+      if (!t.hasAttribute('hidden')) t.setAttribute('hidden', 'until-found');
+    } else {
+      t.removeAttribute('data-asf-old');
+      if (t.getAttribute('hidden') === 'until-found') t.removeAttribute('hidden');
+    }
+  }
+
+  function markTurns(force) {
+    // Counting turns walks a huge DOM, so skip it when there's nothing to hide or un-hide.
+    if (!S.hideOld && markedCount === 0) { updatePill(0, 0); return; }
+    const turns = getTurns();
+    const n = turns.length;
+    const limit = hiddenLimit(turns, n);
+    // Same count and limit, and the newest hidden turn still marked: nothing changed. AI
+    // Studio can re-render turns without changing the count, so the count alone isn't enough.
+    if (!force && n === lastTurnCount && limit === lastLimit && (limit === 0 || turns[limit - 1].hasAttribute('data-asf-old'))) return;
+    lastTurnCount = n; lastLimit = limit;
+    for (let i = 0; i < n; i++) setOld(turns[i], i < limit);
+    markedCount = limit;
+    if (!limit) setFindable(false);
+    updatePill(limit, S.hideOld && onChatPage() ? Math.max(0, n - Math.max(1, S.keepTurns | 0)) : 0);
+  }
+
+  // Shows `turn`, a hidden one, and every turn after it. Runs before the scroll or
+  // find that asked for it, so that lands on the turn's real place.
+  function revealFrom(turn) {
+    if (!turn || !turn.hasAttribute('data-asf-old')) return;
+    revealTurn = turn; revealIdx = -1;
+    markTurns(true);
+    // Firefox won't scroll to an element inside a turn that has only just stopped being
+    // hidden (content-visibility: hidden, then auto, in one task). Drawing this one turn
+    // right away, for a moment, fixes that; it's about to be on screen anyway.
+    turn.setAttribute('data-asf-jump', '');
+    setTimeout(() => turn.removeAttribute('data-asf-jump'), 1000);
+    if (DEBUG) log('showing hidden turns from', turn);
+  }
+  const revealTarget = (e) => revealFrom(e.target && e.target.closest && e.target.closest('[data-asf-old]'));
+  on(document, 'beforematch', revealTarget, true); // Ctrl+F or a link found text in a hidden turn
+  on(document, 'asf-reveal', revealTarget, true);  // page.js: something scrolls to a hidden turn
+
+  // Find in page only searches turns that have a box, and boxes cost layout time on
+  // every change to the page. So hidden turns have none (display: none), and get a
+  // findable one (see content.css) only while find may be open: from Ctrl/Cmd+F,
+  // Ctrl/Cmd+G or F3 until the next click or key in the page. The page sees those keys
+  // before the browser opens its find bar.
+  const isFindKey = (e) => e.key === 'F3'
+    || ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'KeyF' || e.code === 'KeyG' || /^[fg]$/i.test(e.key || '')));
+  const MODIFIER_KEYS = ['Control', 'Meta', 'Shift', 'Alt', 'AltGraph'];
+  let findable = false;
+  function setFindable(onOff) {
+    onOff = onOff && markedCount > 0;
+    if (onOff === findable) return;
+    findable = onOff;
+    document.documentElement.toggleAttribute('data-asf-find', onOff);
+  }
+  function onFindKey(e) {
+    if (isFindKey(e)) setFindable(true);
+    else if (findable && !MODIFIER_KEYS.includes(e.key)) setFindable(false);
+  }
+  on(window, 'keydown', onFindKey, true);
+  on(window, 'pointerdown', () => setFindable(false), true);
+
+  // AI Studio's chat navigation (dots at the right edge). If it scrolls with
+  // scrollIntoView, page.js covers it. In case it scrolls some other way, a click
+  // on it shows the turns first, before AI Studio's own handler runs: when it has
+  // one item per turn, the clicked item is the turn; otherwise, from a bit before
+  // the turn it most likely stands for.
+  const NAV_SEL = 'ms-prompt-scrollbar';
+  function onNavClick(e) {
+    if (!markedCount || !e.isTrusted) return;
+    const nav = e.target && e.target.closest && e.target.closest(NAV_SEL);
+    if (!nav) return;
+    // The item: the level between the click and the navigation with the most same-tag siblings.
+    let k = -1, m = 0;
+    for (let n = e.target; n && n !== nav; n = n.parentElement) {
+      const sibs = n.parentElement ? [...n.parentElement.children].filter((c) => c.tagName === n.tagName) : [];
+      if (sibs.length > m) { m = sibs.length; k = sibs.indexOf(n); }
+    }
+    if (m < 3) return; // not a list of items (a thumb, an arrow button)
+    const turns = getTurns(), n = turns.length;
+    const i = m === n ? k : Math.floor((k * n) / m) - Math.ceil(n / m);
+    const t = turns[clamp(i, 0, n - 1)];
+    if (t && t.hasAttribute('data-asf-old')) revealFrom(t);
+  }
+  on(window, 'pointerdown', onNavClick, true);
+  on(window, 'click', onNavClick, true); // keyboard activation
+
+  let pillShowsAll = false;
+  function updatePill(hidden, hideable) {
+    if (!hideable) { if (pill) pill.hidden = true; return; }
     if (!pill || !pill.isConnected) {
       if (!document.body) return;
       pill = el('button', { id: 'asf-pill', type: 'button' });
-      pill.addEventListener('click', (e) => { e.preventDefault(); showAllOnce = !showAllOnce; applySettings(); });
+      pill.addEventListener('click', (e) => {
+        e.preventDefault();
+        showAllOnce = pillShowsAll; // "Show all", or back to hiding (which also drops a jump's reveal)
+        revealTurn = null;
+        applySettings();
+      });
       isolateEvents(pill);
       document.body.appendChild(pill);
       applyPalette(pill);
     }
-    pill.textContent = showAllOnce
-      ? `Showing all turns. Hide the ${hiddenCount} older ones?`
-      : `${hiddenCount} older turn${hiddenCount > 1 ? 's' : ''} hidden. Show all?`;
+    pillShowsAll = hidden > 0;
+    pill.textContent = hidden
+      ? `${hidden} older turn${hidden > 1 ? 's' : ''} hidden. Show all?`
+      : `Showing all turns. Hide the ${hideable} older ones?`;
     pill.hidden = false;
   }
 
@@ -1751,9 +1846,10 @@
     lastPath = to;
     bypass = false;
     showAllOnce = false;
+    revealTurn = null;
     promptCache = null; chosenPrompt = null;
     unGrow();
-    lastTurnCount = -1;
+    lastTurnCount = -1; lastLimit = -1;
     nativeSeen = ''; lastAbsorbed = '';
     if (fbList) clearFallbackTurns();
     fbProbeAt = -Infinity;
@@ -1821,7 +1917,8 @@
     const html = document.documentElement;
     html.removeAttribute('data-asf-hide');
     html.removeAttribute('data-asf-cv-off');
-    for (const t of document.querySelectorAll('[data-asf-old], [data-asf-turn]')) { t.removeAttribute('data-asf-old'); t.removeAttribute('data-asf-turn'); }
+    html.removeAttribute('data-asf-find');
+    for (const t of document.querySelectorAll('[data-asf-old], [data-asf-turn], [data-asf-jump]')) { setOld(t, false); t.removeAttribute('data-asf-turn'); t.removeAttribute('data-asf-jump'); }
     window.__asfLoaded = false;
   }
 
@@ -1856,6 +1953,26 @@
     return parts.reverse().join(' › ');
   }
 
+  // Shown turns whose rendering the browser skips right now because they're off-screen
+  // (content-visibility: auto). Asked only when the popup opens, never kept up to date.
+  // A child of a skipped turn is "not visible" to checkVisibility({ contentVisibilityAuto }),
+  // so a turn with none of its first few children visible is skipped. Only that form
+  // is used: a plain checkVisibility() makes Chrome style the skipped contents
+  // (over 100 ms for 500 turns).
+  function countSkipped(turns) {
+    if (!S.skipOffscreen || typeof Element.prototype.checkVisibility !== 'function') return null;
+    let skipped = 0;
+    for (const t of turns) {
+      if (t.hasAttribute('data-asf-old') || !t.firstElementChild) continue;
+      let drawn = false;
+      for (let c = t.firstElementChild, i = 0; c && i < 4 && !drawn; c = c.nextElementSibling, i++) {
+        drawn = c.checkVisibility({ contentVisibilityAuto: true });
+      }
+      if (!drawn) skipped++;
+    }
+    return skipped;
+  }
+
   safe(() => chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!msg || msg.type !== 'asf-diag') return;
     const p = getPrompt(true);
@@ -1863,10 +1980,14 @@
     const bx = p ? findBox(p) : null;
     fbProbeAt = -Infinity; // look again now
     const turns = getTurns();
+    markTurns(false); // the hidden count, up to date
     reply({
       chatPage: onChatPage(),
       newChat: isNewChatPath(location.pathname),
       turns: turns.length,
+      hideOld: !!S.hideOld,
+      hidden: turns.length ? markedCount : 0,
+      skipped: countSkipped(turns),
       turnSource: nativeTurns.length ? TURN_TAG : turns.length ? `found by layout (<${fbTag.toLowerCase()}>)` : null,
       nodes: document.getElementsByTagName('*').length,
       prompt: p ? describe(p) : null,

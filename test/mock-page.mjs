@@ -10,9 +10,11 @@
 //   tinted — the input card has a semi-transparent background
 //   oklch — the input card's background is an oklch() color
 //   centered — the input card has a fixed width, centered in its column
-//   minimap — a column of buttons at the right edge, like AI Studio's chat minimap
+//   minimap — AI Studio's chat navigation at the right edge (<ms-prompt-scrollbar>):
+//             one button per turn that jumps to it (see window.navSetup)
 //   compare — compare mode: two prompt boxes side by side, each with its own Run
 //   library — not a chat: a list of saved prompts, no prompt box
+//   heavy — replies with paragraphs and highlighted code (~200 elements each), for test/bench.mjs
 //
 // The page uses a strict CSP with Trusted Types, like the real site, and records
 // what it sees in window.stats.
@@ -30,8 +32,13 @@ export function mockPage(variant = 'real', turnCount = 40) {
   const de = variant === 'renamed';
   const turnTag = de ? 'ms-chat-message' : 'ms-chat-turn';
   const L = de ? RUN_LABEL_DE : RUN_LABEL;
+  const heavyReply = () => '<b>Model</b>'
+    + `<p>${'An answer with <em>emphasis</em> and <code>inline code</code> in it. '.repeat(6)}</p>`.repeat(6)
+    + `<pre>${Array.from({ length: 30 }, (_, l) => `<span class="ln"><span class="k">const</span> <span class="v">value${l}</span> = <span class="n">${l}</span>;</span>`).join('\n')}</pre>`;
   const turns = Array.from({ length: turnCount }, (_, i) =>
-    `<${turnTag}><div class="turn"><b>${i % 2 ? 'Model' : 'User'}</b> ${'lorem ipsum dolor sit amet '.repeat(30)}</div></${turnTag}>`).join('');
+    `<${turnTag} id="turn-${i}"><div class="turn">${variant === 'heavy' && i % 2
+      ? heavyReply()
+      : `<b>${i % 2 ? 'Model' : 'User'}</b> turn${i}marker ${'lorem ipsum dolor sit amet '.repeat(30)}`}</div></${turnTag}>`).join('');
   const run = `<ms-run-button><button aria-label="${L.idle.split(' ')[0]}"${de ? '' : ' class="run-button"'} disabled>${L.idle}</button></ms-run-button>`;
   const cardBg = variant === 'tinted' ? 'rgba(255,255,255,0.06)' : variant === 'oklch' ? 'oklch(0.3 0 0)' : '#262626';
   return `<!doctype html><html><head><meta charset="utf-8"><title>Mock AI Studio</title>
@@ -53,6 +60,7 @@ export function mockPage(variant = 'real', turnCount = 40) {
   ms-run-button button[disabled]{color:#777}
   .chip{display:inline-block;background:#333;border-radius:8px;padding:4px 10px;margin:0 0 8px 4px;font:13px Arial}
   ${variant === 'centered' ? 'ms-prompt-input-wrapper{max-width:600px;margin:0 auto}' : ''}
+  ms-autoscroll-container.restyled *{--restyled:1}
   .minimap{position:fixed;right:4px;top:60px;bottom:60px;width:36px;display:flex;flex-direction:column;gap:2px;background:#222}
   .minimap button{flex:1;border:0;background:#2e2e2e;min-height:4px}
   body.light{background:#fff;color:#111}
@@ -66,7 +74,7 @@ export function mockPage(variant = 'real', turnCount = 40) {
   ${variant === 'side' ? '' : `<div class="toolbar"><button class="ib" id="plus" aria-label="Insert assets">+</button><button class="ib" aria-label="Toggle">◌</button>
     <button class="tools" id="tools">Tools</button><span class="sp"></span><button class="ib" id="mic" aria-label="Dictate">🎤</button>${run}</div>`}
 </ms-prompt-input-wrapper></footer></app-root>
-${variant === 'minimap' ? `<nav class="minimap">${'<button aria-label="Go to turn"></button>'.repeat(40)}</nav>` : ''}
+${variant === 'minimap' ? '<ms-prompt-scrollbar class="minimap"></ms-prompt-scrollbar>' : ''}
 <script nonce="n0nce">
   // Test hook: switch Run to its Stop state and back, like AI Studio while a reply streams in.
   window.setBusy = (on) => {
@@ -76,6 +84,32 @@ ${variant === 'minimap' ? `<nav class="minimap">${'<button aria-label="Go to tur
     if (on) { b.dataset.busy = '1'; b.disabled = false; } else { delete b.dataset.busy; b.disabled = !document.querySelector('ms-prompt-input-wrapper textarea').value.trim(); }
   };
   window.stats = { pageKeydowns: 0, inputEvents: 0, sent: [], plus: 0, tools: 0 };
+  // Test hook: a reply streams in for "ms" milliseconds, a chunk every "every" ms,
+  // and the chat keeps scrolling to its newest text as AI Studio's does. With
+  // "restyle", each chunk also changes a class on the chat that a style rule depends
+  // on, so every turn has to be restyled. Resolves with the time each chunk's scroll
+  // took (the style and layout it forces).
+  window.stream = (ms = 4000, every = 30, restyle = false) => new Promise((done) => {
+    const sc = document.querySelector('ms-autoscroll-container');
+    const t = document.createElement('${turnTag}'), d = document.createElement('div');
+    d.className = 'turn';
+    t.appendChild(d);
+    sc.appendChild(t);
+    const layoutMs = [], end = performance.now() + ms;
+    let p = null, n = 0;
+    const tick = () => {
+      if (n++ % 20 === 0) { p = document.createElement('p'); d.appendChild(p); }
+      const s = document.createElement('span');
+      s.textContent = 'streamed words keep arriving here ';
+      p.appendChild(s);
+      if (restyle) sc.classList.toggle('restyled');
+      const a = performance.now();
+      sc.scrollTop = sc.scrollHeight;
+      layoutMs.push(performance.now() - a);
+      if (performance.now() < end) setTimeout(tick, every); else done(layoutMs);
+    };
+    tick();
+  });
   document.addEventListener('keydown', () => stats.pageKeydowns++, true);
   const ta = document.querySelector('ms-prompt-input-wrapper textarea');
   const run = document.querySelector('ms-run-button button');
@@ -88,6 +122,28 @@ ${variant === 'minimap' ? `<nav class="minimap">${'<button aria-label="Go to tur
   ta.addEventListener('paste', (e) => { const f = [...((e.clipboardData && e.clipboardData.files) || [])]; if (f.length) stats.pasted = f.map((x) => x.name); });
   document.getElementById('plus')?.addEventListener('click', () => stats.plus++);
   document.getElementById('tools')?.addEventListener('click', () => stats.tools++);
+  // Test hook: rebuild the chat navigation with one button per "every" turns. Each
+  // jumps to its turn with scrollIntoView, or (mode 'offset') by setting the chat's
+  // scrollTop from the turn's position.
+  window.navSetup = (every = 1, mode = 'scrollIntoView') => {
+    const nav = document.querySelector('ms-prompt-scrollbar');
+    if (!nav) return;
+    nav.replaceChildren();
+    const turns = [...document.querySelectorAll('${turnTag}')];
+    for (let i = 0; i < turns.length; i += every) {
+      const b = document.createElement('button');
+      b.setAttribute('aria-label', 'Go to turn ' + (i + 1));
+      b.addEventListener('click', () => {
+        const t = turns[i], sc = document.querySelector('ms-autoscroll-container');
+        stats.navTargetShown = t.getBoundingClientRect().height > 0; // was the turn there to jump to?
+        if (mode === 'offset') sc.scrollTop += t.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+        else t.scrollIntoView({ block: 'start' });
+        stats.jumped = i;
+      });
+      nav.appendChild(b);
+    }
+  };
+  navSetup();
   run.addEventListener('click', () => {
     if (run.dataset.busy) { stats.stopped = true; return; }
     stats.sent.push(ta.value);
