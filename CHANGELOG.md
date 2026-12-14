@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.1
+
+Fixes the issues 1.3.0 left open.
+
+- **Attachments stay in view as the box grows.** Before, the box grew over attachment chips above the text. Now AI Studio's own card grows upward with it, as it does when you type there, and pushes them up. This costs AI Studio a layout only when the box's height changes, never per keystroke. If the card can't grow, the box covers the chips as before, and the "Attachments hidden · show" tab appears.
+- **Compare mode works.** With two prompt boxes side by side, the fast box covers the one you click and sends with that box's Run button. Before, it always covered the first one.
+- **Each new-chat tab keeps its own draft.** Before, two tabs on a new chat shared one draft and overwrote each other's. A draft left by a closed tab still comes back in the next new chat you open. The background script tells whether a tab is still open from tab ids alone, with no new permissions.
+- **The ✎ button moves out of the way** of AI Studio's chat minimap, or anything else clickable under it. It tries further in from the edge, then beside the prompt card, then higher up.
+- **No notch at the bottom corner.** When Run sits beside the text, with no toolbar below, the box now reaches the card's rounded bottom edge. Before, the card's corner showed under it as a step.
+- **Tests:** new checks for each of these, in a compare-mode page and a page with a minimap (75 in Chrome, 63 in Firefox). On 1.3.0, the four new layout checks fail.
+
 ## 1.3.0
 
 Fixes from a full audit of 1.2.0.

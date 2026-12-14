@@ -10,6 +10,8 @@
 //   tinted — the input card has a semi-transparent background
 //   oklch — the input card's background is an oklch() color
 //   centered — the input card has a fixed width, centered in its column
+//   minimap — a column of buttons at the right edge, like AI Studio's chat minimap
+//   compare — compare mode: two prompt boxes side by side, each with its own Run
 //   library — not a chat: a list of saved prompts, no prompt box
 //
 // The page uses a strict CSP with Trusted Types, like the real site, and records
@@ -24,6 +26,7 @@ export const RUN_LABEL_DE = { idle: 'Ausführen Strg ↵', busy: 'Anhalten' };
 
 export function mockPage(variant = 'real', turnCount = 40) {
   if (variant === 'library') return libraryPage();
+  if (variant === 'compare') return comparePage(turnCount);
   const de = variant === 'renamed';
   const turnTag = de ? 'ms-chat-message' : 'ms-chat-turn';
   const L = de ? RUN_LABEL_DE : RUN_LABEL;
@@ -50,6 +53,8 @@ export function mockPage(variant = 'real', turnCount = 40) {
   ms-run-button button[disabled]{color:#777}
   .chip{display:inline-block;background:#333;border-radius:8px;padding:4px 10px;margin:0 0 8px 4px;font:13px Arial}
   ${variant === 'centered' ? 'ms-prompt-input-wrapper{max-width:600px;margin:0 auto}' : ''}
+  .minimap{position:fixed;right:4px;top:60px;bottom:60px;width:36px;display:flex;flex-direction:column;gap:2px;background:#222}
+  .minimap button{flex:1;border:0;background:#2e2e2e;min-height:4px}
   body.light{background:#fff;color:#111}
   body.light ms-prompt-input-wrapper{background:#f4f4f4}
   body.light textarea{color:#111}
@@ -61,6 +66,7 @@ export function mockPage(variant = 'real', turnCount = 40) {
   ${variant === 'side' ? '' : `<div class="toolbar"><button class="ib" id="plus" aria-label="Insert assets">+</button><button class="ib" aria-label="Toggle">◌</button>
     <button class="tools" id="tools">Tools</button><span class="sp"></span><button class="ib" id="mic" aria-label="Dictate">🎤</button>${run}</div>`}
 </ms-prompt-input-wrapper></footer></app-root>
+${variant === 'minimap' ? `<nav class="minimap">${'<button aria-label="Go to turn"></button>'.repeat(40)}</nav>` : ''}
 <script nonce="n0nce">
   // Test hook: switch Run to its Stop state and back, like AI Studio while a reply streams in.
   window.setBusy = (on) => {
@@ -87,6 +93,37 @@ export function mockPage(variant = 'real', turnCount = 40) {
     stats.sent.push(ta.value);
     ta.value = ''; run.disabled = true;
   });
+</script></body></html>`;
+}
+
+// Compare mode: two panes side by side, each with its own prompt box and Run button.
+// stats.sent records "left: text" or "right: text".
+function comparePage(turnCount) {
+  const turns = Array.from({ length: turnCount }, (_, i) => `<ms-chat-turn><div class="turn">${'lorem ipsum dolor sit amet '.repeat(12)}</div></ms-chat-turn>`).join('');
+  const pane = (side) => `<div class="pane"><ms-autoscroll-container>${turns}</ms-autoscroll-container>
+    <ms-prompt-input-wrapper data-side="${side}"><textarea aria-label="Type something" placeholder="${NATIVE_PLACEHOLDER}"></textarea>
+    <div class="toolbar"><span class="sp"></span><ms-run-button><button aria-label="Run" class="run-button" disabled>Run Ctrl ↵</button></ms-run-button></div></ms-prompt-input-wrapper></div>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Mock AI Studio compare</title>
+<style nonce="n0nce">
+  body{background:#1b1b1b;color:#e3e3e3;margin:0;font-family:Inter,Arial,sans-serif}
+  app-root{display:flex;height:100vh;gap:16px;padding:0 16px;box-sizing:border-box}
+  .pane{flex:1;display:flex;flex-direction:column;min-width:0}
+  ms-autoscroll-container{flex:1;overflow:auto}
+  ms-chat-turn{display:block;padding:8px 0}
+  ms-prompt-input-wrapper{display:block;background:#262626;border:1px solid #333;border-radius:16px;padding:12px 10px 8px 12px;margin:10px 0 18px}
+  textarea{width:100%;display:block;background:transparent;border:0;outline:0;color:#e3e3e3;font:15px/22px Inter,Arial,sans-serif;resize:none;padding:2px 4px;height:48px;box-sizing:border-box}
+  .toolbar{display:flex;align-items:center;margin-top:8px}
+  .toolbar .sp{flex:1}
+  ms-run-button button{height:34px;border-radius:17px;border:1px solid #3a3a3a;background:#2c2c2c;color:#ddd;padding:0 14px;font:14px Arial}
+</style></head>
+<body><app-root>${pane('left')}${pane('right')}</app-root>
+<script nonce="n0nce">
+  window.stats = { sent: [] };
+  for (const w of document.querySelectorAll('ms-prompt-input-wrapper')) {
+    const ta = w.querySelector('textarea'), run = w.querySelector('button');
+    ta.addEventListener('input', () => setTimeout(() => { run.disabled = !ta.value.trim(); }, 50));
+    run.addEventListener('click', () => { stats.sent.push(w.dataset.side + ': ' + ta.value); ta.value = ''; run.disabled = true; });
+  }
 </script></body></html>`;
 }
 

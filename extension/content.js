@@ -155,7 +155,13 @@
     return best;
   }
 
+  // The prompt box you last clicked or typed in. Usually there's one; in compare
+  // mode there are two side by side, and the fast box covers the one you chose.
+  let chosenPrompt = null;
+
   function findPrompt() {
+    if (chosenPrompt && chosenPrompt.isConnected && isCandidate(chosenPrompt)) return chosenPrompt;
+    chosenPrompt = null;
     for (const sel of PROMPT_SPECIFIC) {
       for (const el of document.querySelectorAll(sel)) if (isCandidate(el)) return el;
     }
@@ -179,6 +185,7 @@
   // once, so a box AI Studio just mounted works before the next rescan.
   function isPromptEl(t, fresh) {
     if (!t || t.nodeType !== 1 || !(t.tagName === 'TEXTAREA' || t.isContentEditable)) return false;
+    if (fresh && t.matches(PROMPT_ANY) && isCandidate(t)) { chosenPrompt = promptCache = t; return true; }
     const p = getPrompt(fresh);
     if (p && (p === t || p.contains(t))) return true;
     if ((!p || !p.isConnected) && t.matches(PROMPT_ANY) && isCandidate(t)) { promptCache = t; return true; }
@@ -685,6 +692,8 @@
       accentFg: dark ? '#0b1d3a' : '#ffffff',
       radiusTL: bcs ? bcs.borderTopLeftRadius : '12px',
       radiusTR: bcs ? bcs.borderTopRightRadius : '12px',
+      radiusBL: bcs ? bcs.borderBottomLeftRadius : '12px',
+      radiusBR: bcs ? bcs.borderBottomRightRadius : '12px',
       border: hasBorder ? `${bcs.borderTopWidth} ${bcs.borderTopStyle} ${bcs.borderTopColor}` : `1px solid ${dark ? 'rgba(255,255,255,.12)' : 'rgba(0,0,0,.12)'}`,
       borderW: hasBorder ? parseFloat(bcs.borderTopWidth) : 0,
       fontFamily: pcs ? pcs.fontFamily : 'system-ui, sans-serif',
@@ -767,7 +776,7 @@
     const card = box && box.isConnected ? box : p;
     const cr = card.getBoundingClientRect();
     cardKey = rectKey(cr);
-    let left = cr.left, right = cr.right, top = cr.top;
+    let left = cr.left, right = cr.right, top = cr.top, below = card === p;
     if (card !== p) {
       for (const e of card.querySelectorAll('*')) {
         if (e === p || e.contains(p) || p.contains(e)) continue;
@@ -777,20 +786,25 @@
         if (r.bottom <= pr.top + 1 && r.top >= cr.top - 1) top = Math.max(top, r.bottom);          // chips above the text
         else if (besideText && r.left >= pr.right - 1) right = Math.min(right, r.left);           // buttons to the right
         else if (besideText && r.right <= pr.left + 1) left = Math.max(left, r.right);            // buttons to the left
+        else if (r.top >= pr.bottom - 1) below = true;                                             // a toolbar below
       }
     }
+    // Nothing below the text (buttons beside it): cover down to the card's rounded
+    // bottom edge, or the card's corner would show as a notch under the box.
+    const bottom = below ? pr.bottom : cr.bottom;
     // Something odd in the card left no room: cover just the text area.
     if (right - left < 40) { left = pr.left; right = pr.right; }
     if (pr.bottom - top < 8) top = pr.top;
-    const flushL = left <= cr.left + 0.5, flushR = right >= cr.right - 0.5, flushT = top <= cr.top + 0.5;
+    const flushL = left <= cr.left + 0.5, flushR = right >= cr.right - 0.5, flushT = top <= cr.top + 0.5, flushB = !below;
     const bw = look.borderW;
+    measureSeq++;
     region = {
-      left, right, top, bottom: pr.bottom, cardTop: cr.top, flushL, flushR, flushT,
+      left, right, top, bottom, cardTop: cr.top, flushL, flushR, flushT, flushB, promptH: pr.height,
       // Padding that puts our text exactly where AI Studio's text would be.
       padL: (pr.left - left) + look.padL - (flushL ? bw : 0),
       padT: (pr.top - top) + look.padT - (flushT ? bw : 0),
       padR: (right - pr.right) + look.padR - (flushR ? bw : 0),
-      padB: look.padB,
+      padB: look.padB + (flushB ? cr.bottom - pr.bottom - bw : 0),
       run: null,
     };
     if (runBtn && runBtn.isConnected) {
@@ -889,15 +903,19 @@
 
     padL = clamp(Math.round(padL), 4, 64);
     padT = clamp(Math.round(padT), 2, 48);
-    padB = clamp(Math.round(padB), 2, 24);
+    padB = clamp(Math.round(padB), 2, 48);
     padR = clamp(Math.round(padR), 4, 64) + (floating || !R.run ? 40 : 26); // room for ⋯ (and ↑)
     const pad = `${padT}px ${padR}px ${padB}px ${padL}px`;
     if (pad !== lastPad) { lastPad = pad; ta.style.padding = pad; resetMeasure(); }
 
     const full = !floating && S.boxWidth === 100;
-    const frameW = floating ? 2 * (look.borderW || 1) : full ? look.borderW : 2 * (look.borderW || 1);
+    const frameW = floating ? 2 * (look.borderW || 1) : full ? look.borderW * (R.flushB ? 2 : 1) : 2 * (look.borderW || 1);
     const maxH = Math.max(baseH, vh * S.boxMaxHeight / 100);
-    const h = Math.round(Math.min(Math.max(baseH, contentHeight() + frameW), maxH, bottomY - 8));
+    const need = contentHeight() + frameW;
+    // Attachments above the text: AI Studio's card grows instead (see growNative), and
+    // until it has, the box keeps the card's height rather than cover them.
+    const growing = !floating && growNative(Math.min(need, vh * S.boxMaxHeight / 100));
+    const h = Math.round(Math.min(growing ? baseH : Math.max(baseH, need), maxH, bottomY - 8));
     const top = Math.round(bottomY - h);
 
     let borders;
@@ -913,12 +931,14 @@
       // Borders only on edges that line up with the card's edges, so the two read as one box.
       const edgeL = R.flushL, edgeR = R.flushR;
       const edgeT = R.flushT || top < R.cardTop - 0.5; // grown above the card: draw its top edge
-      borders = `${edgeL}|${edgeR}|${edgeT}`;
+      const edgeB = R.flushB;
+      borders = `${edgeL}|${edgeR}|${edgeT}|${edgeB}`;
       if (borders !== lastBorders) {
         const b = look.borderW ? look.border : 'none';
         Object.assign(root.style, {
-          borderTop: edgeT ? b : 'none', borderLeft: edgeL ? b : 'none', borderRight: edgeR ? b : 'none', borderBottom: 'none',
-          borderRadius: `${edgeT && edgeL ? look.radiusTL : '0px'} ${edgeT && edgeR ? look.radiusTR : '0px'} 0px 0px`,
+          borderTop: edgeT ? b : 'none', borderLeft: edgeL ? b : 'none', borderRight: edgeR ? b : 'none', borderBottom: edgeB ? b : 'none',
+          borderRadius: `${edgeT && edgeL ? look.radiusTL : '0px'} ${edgeT && edgeR ? look.radiusTR : '0px'} `
+            + `${edgeB && edgeR ? look.radiusBR : '0px'} ${edgeB && edgeL ? look.radiusBL : '0px'}`,
         });
       }
     }
@@ -939,6 +959,41 @@
   }
 
   function forceLayout() { lastH = ''; lastPad = ''; lastBorders = ''; appliedX = ''; }
+
+  // With attachments above the text, a taller box would cover them. Instead, AI
+  // Studio's own text area gets a min-height, so its card grows upward as it does
+  // when you type there, and pushes the attachments up with it. That costs AI
+  // Studio a layout only when the box's height changes, never per keystroke.
+  // If the card doesn't grow (an unexpected layout), the box covers them after
+  // all, and the "Attachments hidden" tab says so.
+  let grown = null, measureSeq = 0;
+  function growNative(want) {
+    const R = region, p = look && look.p;
+    if (!R || R.flushT || S.boxHeight > 0 || !p || !p.isConnected) { unGrow(); return false; }
+    if (grown && grown.p !== p) unGrow();
+    if (grown && grown.stuck) return false;
+    if (grown && grown.seq === measureSeq) return true; // waiting for the card to follow
+    const have = R.bottom - R.top;
+    if (grown && have < grown.expect - 2) { grown.stuck = true; return false; }
+    const delta = Math.round(want - have);
+    if (Math.abs(delta) < 2 || (!grown && delta < 0)) return false;
+    if (!grown) grown = { p, natural: R.promptH, prev: p.style.getPropertyValue('min-height'), prio: p.style.getPropertyPriority('min-height') };
+    // Never push the card past the top of the window.
+    const target = Math.round(R.promptH + Math.min(delta, Math.max(0, R.cardTop - 8)));
+    if (target <= grown.natural + 1) { unGrow(); return false; }
+    if (Math.abs(target - R.promptH) < 1) return false;
+    grown.seq = measureSeq;
+    grown.expect = have + (target - R.promptH);
+    p.style.setProperty('min-height', target + 'px', 'important');
+    return true;
+  }
+  function unGrow() {
+    if (!grown) return;
+    const g = grown;
+    grown = null;
+    if (g.prev) g.p.style.setProperty('min-height', g.prev, g.prio);
+    else g.p.style.removeProperty('min-height');
+  }
 
   function updateChipTab(show) {
     if (!show) { if (chipTab) chipTab.hidden = true; return; }
@@ -1196,6 +1251,42 @@
     applyPalette(launcher);
   }
 
+  // ✎ sits at the right edge, above the prompt box. If something clickable is
+  // there (AI Studio's chat minimap, a scroll button), it moves: inward, then left
+  // of the prompt card, then higher up.
+  const CLICKABLE = 'button, a[href], input, select, textarea, nav, [role="button"], [role="link"], [role="tab"], '
+    + '[role="slider"], [role="scrollbar"], [role="navigation"], [role="menuitem"], [tabindex]:not([tabindex="-1"])';
+  let launcherSpot = '', tick = 0;
+  function launcherSpots() {
+    const vw = window.innerWidth, vh = window.innerHeight, spots = [[vw - 44, vh - 184], [vw - 90, vh - 184]];
+    const card = box && box.isConnected ? box : getPrompt();
+    if (card) { const r = card.getBoundingClientRect(); if (r.width) spots.push([r.left - 46, r.bottom - 34]); }
+    spots.push([vw - 44, vh - 254], [vw - 90, vh - 254]);
+    return spots;
+  }
+  function spotFree(x, y) {
+    if (x < 4 || y < 4 || x + 34 > window.innerWidth - 4 || y + 34 > window.innerHeight - 4) return false;
+    for (const [dx, dy] of [[17, 17], [4, 4], [30, 4], [4, 30], [30, 30]]) {
+      for (const e of document.elementsFromPoint(x + dx, y + dy)) {
+        if (e.closest(OWN_UI)) continue;
+        if (e.closest(CLICKABLE)) return false;
+        break; // the topmost page element is all that matters
+      }
+    }
+    return true;
+  }
+  function placeLauncher() {
+    if (!launcher || launcher.hidden || !launcher.isConnected) return;
+    const spots = launcherSpots();
+    let pick = spots.findIndex(([x, y]) => spotFree(x, y));
+    if (pick < 0) pick = 0;
+    const [x, y] = spots[pick];
+    const key = pick + '|' + Math.round(x) + '|' + Math.round(y);
+    if (key === launcherSpot) return;
+    launcherSpot = key;
+    Object.assign(launcher.style, { left: Math.round(x) + 'px', top: Math.round(y) + 'px', right: 'auto', bottom: 'auto' });
+  }
+
   function togglePanel() { panelOpen() ? closePanel() : openPanel({ importNative: true }); }
 
   // opts.importNative: move text from AI Studio's box into the fast box.
@@ -1208,7 +1299,8 @@
     bypass = false;
     const wasHidden = root.hidden;
     root.hidden = false;
-    if (wasHidden) { forceLayout(); syncLook(); }
+    // Hidden until now, or another prompt box was chosen (compare mode): line up with it.
+    if (wasHidden || !look || look.p !== getPrompt()) { forceLayout(); syncLook(); }
     const caret = opts.importNative ? absorbNative(true) : -1;
     focusEditor();
     const pos = caret >= 0 ? caret : ta.value.length;
@@ -1226,6 +1318,7 @@
     closeMenu();
     root.hidden = true;
     setCovered(null);
+    unGrow();
     if (catcher) catcher.hidden = true;
     if (chipTab) chipTab.hidden = true;
     // Give focus back to the page, or keys (Alt+Q included) would go to the hidden editor.
@@ -1469,7 +1562,27 @@
   // Stored as { text, at }. Only the newest DRAFT_MAX are kept, for DRAFT_DAYS.
   const DRAFT_MAX = 100, DRAFT_DAYS = 60;
   let draftTimer = 0, pendingDraft = null, draftLoading = null;
-  const draftKey = (path) => 'draft:' + (path || lastPath);
+  // A new chat has no URL of its own, so its draft is kept per tab: two tabs on
+  // a new chat each keep theirs. The tab's id lives in sessionStorage, which a
+  // reload keeps and a new tab doesn't.
+  const TAB = (() => {
+    const make = () => Math.random().toString(36).slice(2, 10);
+    try {
+      let id = sessionStorage.getItem('asfTab');
+      if (!id) { id = make(); sessionStorage.setItem('asfTab', id); }
+      return id;
+    } catch (_) { return make(); }
+  })();
+  const draftKey = (path) => { path = path || lastPath; return 'draft:' + path + (isNewChatPath(path) ? '#' + TAB : ''); };
+  // The browser's id for this tab, saved with new-chat drafts: once no tab has
+  // that id, the draft was left behind by a closed tab.
+  let browserTab = null;
+  function ask(msg, done) {
+    let answered = false;
+    const once = (r) => { if (!answered) { answered = true; done(r || {}); } };
+    try { chrome.runtime.sendMessage(msg, (r) => { void chrome.runtime.lastError; once(r); }); } catch (_) { once({}); }
+  }
+  ask({ asf: 'tabId' }, (r) => { browserTab = typeof r.tabId === 'number' ? r.tabId : null; });
   const draftText = (v) => (typeof v === 'string' ? v : v && typeof v.text === 'string' ? v.text : '');
 
   let storageWarnAt = -Infinity;
@@ -1492,26 +1605,54 @@
     const key = draftKey(path);
     const val = inFlight && inFlight.path === path ? join(inFlight.text, ta.value) : ta.value;
     if (!val && draftLoading === path) return; // that chat's draft is still loading: don't erase it
+    const entry = { text: val, at: Date.now() };
+    if (isNewChatPath(path) && browserTab !== null) entry.tab = browserTab;
     safe(() => (val
-      ? chrome.storage.local.set({ [key]: { text: val, at: Date.now() } }, checkStorage)
+      ? chrome.storage.local.set({ [key]: entry }, checkStorage)
       : chrome.storage.local.remove(key, checkStorage)));
   }
 
   function loadDraft() {
-    const path = lastPath, key = draftKey(path);
+    const path = lastPath, key = draftKey(path), newChat = isNewChatPath(path);
     draftLoading = path;
-    safe(() => chrome.storage.local.get(key, (r) => {
+    safe(() => chrome.storage.local.get(newChat ? null : key, (r) => {
       if (draftLoading === path) draftLoading = null;
       if (path !== lastPath) return; // moved on to another chat meanwhile
       const v = draftText(r && r[key]);
-      if (!v) return;
+      if (v) { useDraft(v); return; }
+      if (newChat && r) { draftLoading = path; adoptDraft(r, path, key, useDraft); }
+    }));
+    function useDraft(v) {
+      if (draftLoading === path) draftLoading = null;
+      if (!v || path !== lastPath) return;
       if (!ta) { pendingDraft = v; return; }
       if (ta.value.includes(v)) return;
       // Text typed since the switch, before the draft arrived, goes after it: neither is lost.
       ta.value = join(v, ta.value);
       resetMeasure();
       onInput();
-    }));
+    }
+  }
+
+  // A new chat with no draft of its own takes the newest one a closed tab left on
+  // a new chat (or one saved before drafts were kept per tab). Drafts of tabs
+  // still open are left alone.
+  function adoptDraft(all, path, key, done) {
+    const base = 'draft:' + path;
+    const others = Object.entries(all).filter(([k, v]) => k !== key && (k === base || k.startsWith(base + '#')) && draftText(v));
+    if (!others.length) { done(''); return; }
+    ask({ asf: 'openTabs' }, (r) => {
+      const open = Array.isArray(r.ids) ? new Set(r.ids) : null;
+      const left = ([k, v]) => k === base || (open && typeof v.tab === 'number' && v.tab !== browserTab && !open.has(v.tab));
+      const best = others.filter(left).sort((a, b) => (b[1].at || 0) - (a[1].at || 0))[0];
+      if (!best) { done(''); return; }
+      const text = draftText(best[1]);
+      safe(() => chrome.storage.local.remove(best[0]));
+      const entry = { text, at: Date.now() };
+      if (browserTab !== null) entry.tab = browserTab;
+      safe(() => chrome.storage.local.set({ [key]: entry }, checkStorage));
+      done(text);
+    });
   }
 
   function pruneDrafts() {
@@ -1610,7 +1751,8 @@
     lastPath = to;
     bypass = false;
     showAllOnce = false;
-    promptCache = null;
+    promptCache = null; chosenPrompt = null;
+    unGrow();
     lastTurnCount = -1;
     nativeSeen = ''; lastAbsorbed = '';
     if (fbList) clearFallbackTurns();
@@ -1627,9 +1769,9 @@
 
   let resizePending = false;
   on(window, 'resize', () => {
-    if (!panelOpen() || resizePending) return;
+    if (resizePending) return;
     resizePending = true;
-    requestAnimationFrame(() => { resizePending = false; refreshLook(); });
+    requestAnimationFrame(() => { resizePending = false; placeLauncher(); refreshLook(); });
   }, { passive: true });
 
   // Light/dark switches (AI Studio's own setting or the system's) recolor our UI.
@@ -1674,6 +1816,7 @@
       }
     });
     setCovered(null);
+    unGrow();
     for (const n of [root, menu, toast, catcher, launcher, pill, chipTab]) if (n) n.remove();
     const html = document.documentElement;
     html.removeAttribute('data-asf-hide');
@@ -1689,11 +1832,12 @@
     markTurns(false);
     if (S.composer && onChatPage()) ensureLauncher();
     if (launcher) launcher.hidden = !S.composer || !onChatPage();
+    if (++tick % 3 === 1) placeLauncher(); // AI Studio's panels open and close; every 3 s is plenty
     checkTheme();
     if (panelOpen()) {
       // AI Studio may re-render its box (new chat, layout change). Re-attach if so.
       if (!look || !look.p || !look.p.isConnected || !box || !box.isConnected) { syncLook(); layout(); }
-      else scheduleMeasure(false);
+      else scheduleMeasure(!!grown && grown.seq === measureSeq); // still waiting for the card to grow: look again
       absorbNative(false);
       if (runBtn && runBtn.isConnected) noteRunButton(runBtn);
       updateCatcher(); // Run may have turned into Stop, or back

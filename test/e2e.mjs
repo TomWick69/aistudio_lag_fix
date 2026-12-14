@@ -123,16 +123,21 @@ try {
   const extId = BROWSER === 'firefox' ? await browser.installExtension(EXT) : await chromeExtensionId();
   check('extension loads', !!extId, extId);
 
-  const page = await browser.newPage();
-  page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.text()); });
-  page.on('pageerror', (e) => errors.push(String(e)));
-  await page.setRequestInterception(true);
-  page.on('request', (req) => {
-    const url = req.url();
-    if (!url.startsWith('https://aistudio.google.com/')) return req.continue();
-    const variant = ['side', 'chips', 'renamed', 'tinted', 'oklch', 'centered', 'library'].find((v) => url.includes(v)) || 'real';
-    req.respond({ status: 200, contentType: 'text/html', headers: { 'content-security-policy': CSP }, body: mockPage(variant) });
-  });
+  // A tab that serves the mock AI Studio and records errors.
+  const mockTab = async () => {
+    const t = await browser.newPage();
+    t.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.text()); });
+    t.on('pageerror', (e) => errors.push(String(e)));
+    await t.setRequestInterception(true);
+    t.on('request', (req) => {
+      const url = req.url();
+      if (!url.startsWith('https://aistudio.google.com/')) return req.continue();
+      const variant = ['side', 'chips', 'renamed', 'tinted', 'oklch', 'centered', 'minimap', 'compare', 'library'].find((v) => url.includes(v)) || 'real';
+      req.respond({ status: 200, contentType: 'text/html', headers: { 'content-security-policy': CSP }, body: mockPage(variant) });
+    });
+    return t;
+  };
+  const page = await mockTab();
 
   // ---- Page performance CSS ----
   await open(page, 'real');
@@ -446,6 +451,8 @@ try {
   g = await geom(page);
   await shot(page, '6-side', { x: 0, y: 660, width: 1280, height: 200 });
   check('side layout: stops before the Run button', g.root.right <= g.run.left + 0.5 && g.hit.run === 'native', JSON.stringify([g.root.right, g.run.left, g.hit.run]));
+  const corner = await page.evaluate(() => { const r = getComputedStyle(document.querySelector('#asf-root')), c = getComputedStyle(document.querySelector('ms-prompt-input-wrapper')); return [r.borderBottomLeftRadius, c.borderBottomLeftRadius, r.borderBottomStyle]; });
+  check('side layout: reaches the card\'s rounded bottom corner, no notch', near(g.root.bottom, g.card.bottom) && corner[0] === corner[1] && corner[2] === 'solid', JSON.stringify([g.root.bottom, g.card.bottom, corner]));
   await page.keyboard.down('Control'); await page.keyboard.press('KeyA'); await page.keyboard.up('Control');
   await page.keyboard.type('side run');
   await sleep(200);
@@ -461,10 +468,59 @@ try {
   g = await geom(page);
   await shot(page, '7-chips', { x: 0, y: 600, width: 1280, height: 260 });
   check('chip layout: the attachment chip stays visible', g.root.top >= g.chip.bottom - 0.5, JSON.stringify([g.root.top, g.chip.bottom]));
+  const chipH0 = g.root.height, cardH0 = g.card.height;
+  await page.keyboard.type('line\n'.repeat(7) + 'line');
+  await sleep(600);
+  g = await geom(page);
+  const tabShown = await page.evaluate(() => !!document.querySelector('#asf-chiptab:not([hidden])'));
+  check('chip layout: as the text grows, AI Studio\'s card grows and the chip moves up, still visible', g.root.height > chipH0 + 100 && g.card.height > cardH0 + 100 && g.root.top >= g.chip.bottom - 0.5 && !tabShown,
+    JSON.stringify({ h: [chipH0, g.root.height], card: [cardH0, g.card.height], top: g.root.top, chip: g.chip.bottom, tabShown }));
+  await page.keyboard.down('Control'); await page.keyboard.press('KeyA'); await page.keyboard.up('Control');
+  await page.keyboard.press('Backspace');
+  await sleep(600);
+  g = await geom(page);
+  const minH = await page.evaluate(() => document.querySelector('ms-prompt-input-wrapper textarea').style.minHeight);
+  check('chip layout: with the text gone, the card is back to its own size', near(g.card.height, cardH0) && minH === '', JSON.stringify([cardH0, g.card.height, minH]));
 
   await page.keyboard.press('Escape');
   await sleep(150);
   check('Esc hides the fast box', !(await geom(page)).open);
+
+  // ---- ✎ stays clear of clickable things at the right edge ----
+  const launcherAt = () => page.evaluate(() => {
+    const l = document.querySelector('#asf-launch').getBoundingClientRect(), m = document.querySelector('.minimap');
+    const mr = m && m.getBoundingClientRect();
+    const top = document.elementFromPoint(l.left + l.width / 2, l.top + l.height / 2);
+    return { right: innerWidth - l.right, onTop: top && top.id === 'asf-launch',
+      overlaps: !!mr && l.left < mr.right && l.right > mr.left && l.top < mr.bottom && l.bottom > mr.top };
+  });
+  await open(page, 'real');
+  await sleep(1200);
+  let la = await launcherAt();
+  check('✎ sits at the right edge when nothing is there', near(la.right, 10) && la.onTop, JSON.stringify(la));
+  await open(page, 'minimap');
+  await sleep(1200);
+  la = await launcherAt();
+  check('✎ moves out of the way of a minimap at the right edge', !la.overlaps && la.onTop, JSON.stringify(la));
+
+  // ---- Compare mode: two prompt boxes; the fast box covers the one you click ----
+  await open(page, 'compare');
+  const cmp = (side) => page.evaluate((side) => {
+    const r = document.querySelector('#asf-root').getBoundingClientRect(), c = document.querySelector(`[data-side="${side}"]`).getBoundingClientRect();
+    return { open: !document.querySelector('#asf-root').hidden, root: [r.left, r.right], card: [c.left, c.right] };
+  }, side);
+  await page.click('[data-side="right"] textarea');
+  await sleep(300);
+  const onRight = await cmp('right');
+  await page.keyboard.type('to the right');
+  await ctrlEnter(page);
+  await sleep(900);
+  check('compare mode: clicking the right box covers the right box, and sends there', onRight.open && near(onRight.root[0], onRight.card[0]) && near(onRight.root[1], onRight.card[1])
+    && JSON.stringify((await stats(page)).sent) === '["right: to the right"]', JSON.stringify({ onRight, sent: (await stats(page)).sent }));
+  await page.click('[data-side="left"] textarea');
+  await sleep(300);
+  const onLeft = await cmp('left');
+  check('compare mode: clicking the left box moves the fast box there', onLeft.open && near(onLeft.root[0], onLeft.card[0]) && near(onLeft.root[1], onLeft.card[1]), JSON.stringify(onLeft));
 
   // ---- Semi-transparent input card: the box must still be opaque ----
   await open(page, 'tinted');
@@ -581,6 +637,31 @@ try {
   await nav(page, '/prompts/created1');
   await sleep(1400);
   check('new chat: text typed after the first send stays when the chat gets its URL', (await fast(page)) === 'follow-up', JSON.stringify(await fast(page)));
+
+  // ---- Two tabs on a new chat each keep their own draft ----
+  const typeIn = async (t, text) => { await t.bringToFront(); await altQ(t); await sleep(300); await t.keyboard.type(text); await sleep(700); };
+  const tabA = await mockTab(), tabB = await mockTab();
+  for (const t of [tabA, tabB]) { await t.goto('https://aistudio.google.com/prompts/new_chat', { waitUntil: 'load' }); await t.waitForSelector('#asf-launch'); }
+  await typeIn(tabA, 'tab A text');
+  await typeIn(tabB, 'tab B text');
+  await tabA.bringToFront();
+  await tabA.reload({ waitUntil: 'load' });
+  await tabA.waitForSelector('#asf-launch');
+  await altQ(tabA);
+  await sleep(400);
+  const afterReload = await fast(tabA);
+  await tabB.close();
+  await sleep(500);
+  const tabC = await mockTab();
+  await tabC.goto('https://aistudio.google.com/prompts/new_chat', { waitUntil: 'load' });
+  await tabC.waitForSelector('#asf-launch');
+  await altQ(tabC);
+  await sleep(500);
+  const adopted = await fast(tabC);
+  check('two tabs on a new chat: each keeps its own draft, and a closed tab\'s draft goes to the next new chat', afterReload === 'tab A text' && adopted === 'tab B text', JSON.stringify([afterReload, adopted]));
+  await tabA.close();
+  await tabC.close();
+  await page.bringToFront();
 
   // ---- A page that isn't a chat is left alone ----
   await page.goto('https://aistudio.google.com/library', { waitUntil: 'load' });

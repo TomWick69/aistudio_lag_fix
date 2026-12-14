@@ -66,7 +66,10 @@ Also:
 - **Each chat keeps its own draft** when you switch chats. Text you type in a new chat right after the first send stays when the chat gets its own URL.
 - **Dictation keeps working.** Text that AI Studio puts into its own box, from the mic for example, moves into the fast box once you pause, without being split or repeated.
 - **Files pasted into or dragged onto the box go to AI Studio**, as if the box weren't there. You can also use AI Studio's **+** button.
-- **The box grows upward** as you type more, just like AI Studio's. If it grows over attachments above the text, an **Attachments hidden · show** tab appears above it.
+- **The box grows upward** as you type more, just like AI Studio's. With attachments above the text, AI Studio's card grows with it, so they stay in view.
+- **Compare mode:** the fast box covers whichever prompt box you click, and sends with that box's Run button.
+- **Each new-chat tab keeps its own draft.** A draft left in a new chat by a tab you closed comes back in the next new chat you open.
+- **The ✎ button moves aside** if something clickable, like AI Studio's chat minimap, is under it.
 - **Drafts are never lost to a failed send.** If Run can't be pressed, or you switch chats while sending, the text comes back or is kept as that chat's draft.
 
 ### Settings (toolbar icon)
@@ -90,6 +93,7 @@ Also:
   - `storage`, for settings and drafts.
   - `declarativeNetRequest`, only for the optional token-count blocking.
   - No host permissions: the content script is declared for AI Studio only, and blocking needs none.
+  - No `tabs` permission. The background script reads only tab ids, to tell whether the tab that left a new-chat draft is still open.
 
 ## Limitations
 
@@ -106,8 +110,6 @@ Also:
   - Each turn clips anything drawn outside its own box, and `position: fixed` inside a turn is relative to the turn. AI Studio's menus and dialogs aren't affected, because they live outside the turns.
   - Firefox's find-in-page may not find text in turns that haven't been on screen yet. Chromium browsers find it.
 - **Hiding older turns removes them from Ctrl+F.** Skipping off-screen rendering doesn't.
-- **Compare mode** (two prompts side by side) isn't supported: the fast box covers the lowest prompt box only.
-- **Two new-chat tabs share one draft** until each chat is first sent and gets its own URL.
 
 ## Troubleshooting
 
@@ -129,7 +131,7 @@ npm test             # build + end-to-end tests in Chrome
 npm run test:firefox # end-to-end tests in Firefox
 ```
 
-Tests load the built extension into a real browser and drive a mock AI Studio page served at `https://aistudio.google.com/`. The mock uses the same strict CSP and Trusted Types as the real site. It comes in several layouts, including a redesigned, German-language one, to test the fallbacks, and a page that isn't a chat. Screenshots go to `test/shots/`. The popup's tests run in Chrome only, because Firefox automation can't open extension pages. Firefox gives script-made paste events an empty clipboard, so the paste tests also run in Chrome only.
+Tests load the built extension into a real browser and drive a mock AI Studio page served at `https://aistudio.google.com/`. The mock uses the same strict CSP and Trusted Types as the real site. It comes in several layouts, including a redesigned, German-language one, to test the fallbacks, compare mode, and a page that isn't a chat. Screenshots go to `test/shots/`. The popup's tests run in Chrome only, because Firefox automation can't open extension pages. Firefox gives script-made paste events an empty clipboard, so the paste tests also run in Chrome only.
 
 To use a specific browser binary, set `CHROME_PATH` or `FIREFOX_PATH`. For example, point `FIREFOX_PATH` at `zen.exe` to test in Zen. Otherwise Puppeteer's own browsers are used; install them with `npx puppeteer browsers install chrome` and `npx puppeteer browsers install firefox`.
 
@@ -138,7 +140,7 @@ extension/          the extension itself (load this folder unpacked while develo
   manifest.json     one MV3 manifest for both browser families
   content.js        fast compose box, page tweaks, diagnostics
   content.css       content-visibility rules and the box's styles
-  background.js     keeps token-count blocking on across updates
+  background.js     keeps token-count blocking on across updates; tells drafts which tabs are open
   popup.html/.js    settings
   rules.json        optional CountTokens blocking rule
   icons/
