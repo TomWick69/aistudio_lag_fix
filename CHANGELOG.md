@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.7.0
+
+Fixes everything found in a bug hunt of 1.6.0 before store publication (18 bugs, store-review risks, and smaller items).
+
+**Drafts**
+
+- **Tabs that load together as the browser starts get the same session id.** They used to race and get different ones, so a new chat could take, and delete, the draft of a tab that was still open.
+- **A reopened tab keeps its own draft.** A new-chat tab reopened with Ctrl+Shift+T or restored after a restart used to be mistaken for a duplicated tab: it got a new id and took another tab's draft. Now only a copy of a tab that is still open gets a new id. A new chat's draft is also re-saved with the tab's current ids as soon as it loads, and the background script never hands a new chat the draft of a tab that's open.
+- **Private (incognito) windows save nothing to disk.** Drafts typed there are kept in the tab's memory only (they survive chat switches, not a reload), and are never offered to a normal window's new chat.
+- **Compare mode, switching boxes while a send is in flight:** a sent prompt no longer stays behind as the first box's draft, and a failed send's text goes back to the box it came from, not the one you switched to.
+- **Compare mode, extension updated while you type in the second box:** that text is no longer lost.
+- **The same short prompt typed again** in AI Studio's box right after sending it (`yes`, `continue`) is now taken into the fast box, instead of being ignored for 15 seconds.
+- **Text you type that happens to end your saved draft** is no longer deleted in the first 8 seconds after a page load. That cleanup is now only for text an earlier copy of the extension put back.
+- All new-chat addresses share one draft, so passing from one to another (`/prompts` → `/prompts/new_chat`) keeps it.
+
+**Firefox and Zen**
+
+- **Frozen turns keep their height in a flex layout.** In a chat column laid out with flexbox, frozen turns shrank to their padding, which moved the scrollbar and the scroll position.
+- **Hide older turns and freezing don't overlap.** Turns hidden by "Hide older turns" are thawed, so the popup no longer counts them as both hidden and skipped, and **Show all** shows them at once.
+- **Jumping to a frozen turn works after an update in an open tab.** `page.js` from before 1.5.0 blocked the newer one, which thaws frozen turns. Copies of `page.js` now hand over to newer ones.
+
+**The box**
+
+- **A hidden Run button is no longer picked** over the visible Run or Stop (and a dialog's Cancel button is never taken for Stop).
+- **The ⋯ menu and the status message stay on screen** when the box is tall enough to reach the top of the window.
+- **Clicking in the box closes the ⋯ menu.** Esc on ⋯ or ↑ hides the box, as in the editor.
+- **⋯ no longer covers text** when AI Studio's Run button isn't found (the box floats with its own ↑), or on touchscreens.
+- **Phones:** the box stays above the on-screen keyboard, and the resize handle is easier to grab.
+- **No layout work every 3 s while a reply streams in** with the box closed.
+
+**Popup**
+
+- **Fits a phone's screen** (Firefox for Android shows it as a page).
+- **Without access to the site, This tab says so,** instead of "Open an AI Studio chat in this tab". **Start it in this tab** also works when the browser shows the popup in a tab. After **Allow on aistudio.google.com**, the confirmation shows for a moment.
+- The box size settings are greyed out while the fast compose box is off.
+
+**Store and docs**
+
+- `PRIVACY.md` lists the tab ids kept in the page's `sessionStorage`, the debug switch, private windows, and the local search for links to text. The store texts explain `page.js`, Firefox's `wrappedJSObject`/`cloneInto`, and the `scripting` permission more fully, and carry Google's trademark attribution.
+
 ## 1.6.0
 
 Ready for the Chrome Web Store and addons.mozilla.org, and for Firefox for Android.

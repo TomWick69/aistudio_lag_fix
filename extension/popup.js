@@ -54,11 +54,13 @@ function updateEnabled() {
   for (const row of document.querySelectorAll('[data-parent]')) {
     const off = !$(row.dataset.parent).checked;
     row.classList.toggle('off', off);
-    for (const input of row.querySelectorAll('input, select')) input.disabled = off;
+    for (const input of row.querySelectorAll('input, select, button')) input.disabled = off;
   }
 }
 
 $('version').textContent = 'v' + chrome.runtime.getManifest().version;
+// Firefox for Android shows the popup as a page: as wide as the screen (also see popup.html).
+if (/Android/i.test(navigator.userAgent)) document.documentElement.classList.add('phone');
 
 // Shortcuts as this computer's keyboard has them. On a Mac, Option+Q types "œ".
 if (IS_MAC) {
@@ -138,8 +140,11 @@ $('blockCount').addEventListener('change', () => {
 // ---- Access to AI Studio ----
 // Firefox and its forks may install the extension without access to the site.
 // Then nothing runs there until it's allowed. Asking needs a click, so it's a button.
+const hasAccess = (done) => {
+  try { chrome.permissions.contains({ origins: [SITE] }, (ok) => { void chrome.runtime.lastError; done(!!ok); }); } catch (_) { done(true); }
+};
 function checkAccess() {
-  chrome.permissions.contains({ origins: [SITE] }, (ok) => { $('access').hidden = !!ok; });
+  hasAccess((ok) => { $('access').hidden = ok; });
 }
 checkAccess();
 $('allow').addEventListener('click', () => {
@@ -147,8 +152,12 @@ $('allow').addEventListener('click', () => {
     const err = chrome.runtime.lastError;
     $('allowMsg').hidden = false;
     $('allowMsg').textContent = ok ? 'Allowed. Open AI Studio tabs start it now.' : `Not allowed${err ? `: ${err.message}` : ''}. You can also allow it in the browser's extension settings.`;
-    checkAccess();
-    if (ok) setTimeout(showDiag, 600);
+    if (ok) {
+      // The message shows for a moment before the warning goes.
+      $('allow').hidden = true;
+      setTimeout(checkAccess, 2500);
+      setTimeout(showDiag, 600);
+    }
   });
 });
 
@@ -160,13 +169,19 @@ function showDiag() {
     if (!tab) return;
     chrome.tabs.sendMessage(tab.id, { type: 'asf-diag' }, (r) => {
       if (chrome.runtime.lastError || !r) {
-        if (onAIStudio(tab)) {
-          $('diag').textContent = "The extension isn't running in this AI Studio tab yet.";
-          $('startHere').hidden = false;
-          $('startHere').dataset.tab = String(tab.id);
-        } else {
-          $('diag').textContent = 'Open an AI Studio chat in this tab.';
-        }
+        // Without access to the site, the browser doesn't say which site a tab shows.
+        hasAccess((ok) => {
+          $('startHere').hidden = true;
+          if (!ok) {
+            $('diag').textContent = 'Not running: allow access to aistudio.google.com above first.';
+          } else if (onAIStudio(tab)) {
+            $('diag').textContent = "The extension isn't running in this AI Studio tab yet.";
+            $('startHere').hidden = false;
+            $('startHere').dataset.tab = String(tab.id);
+          } else {
+            $('diag').textContent = 'Open an AI Studio chat in this tab.';
+          }
+        });
         return;
       }
       $('startHere').hidden = true;

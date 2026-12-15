@@ -43,16 +43,16 @@ function report() {
 async function step(fn) {
   try { await fn(); } catch (e) { check('test step finished', false, e.stack); }
 }
-// ONLY=fixes runs just the checks for the fixes from the 1.4.0 audit (to try them on older code).
+// ONLY=fixes runs just the checks for the fixes from the 1.4.0 audit, ONLY=bughunt those from the 1.6.0 bug hunt (to try them on older code).
 const ONLY = process.env.ONLY || '';
-const watchdog = setTimeout(() => { console.log('TIMEOUT'); report(); process.exit(2); }, 420000);
+const watchdog = setTimeout(() => { console.log('TIMEOUT'); report(); process.exit(2); }, 600000);
 
 // ---------------------------------------------------------------- browser
 const launchOptions = BROWSER === 'firefox'
   ? {
       browser: 'firefox',
       executablePath: process.env.FIREFOX_PATH || undefined,
-      extraPrefsFirefox: { 'extensions.webextensions.uuids': JSON.stringify({ 'aistudio-lag-fix@local': FIREFOX_UUID }) },
+      extraPrefsFirefox: { 'extensions.webextensions.uuids': JSON.stringify({ 'aistudio-lag-fix@tomwick69': FIREFOX_UUID }) },
     }
   : {
       executablePath: process.env.CHROME_PATH || undefined,
@@ -788,6 +788,242 @@ async function fixesSuite(page, ext, mockTab) {
   });
 }
 
+// ---------------------------------------------------------------- fixes from the 1.6.0 bug hunt
+// `ext`: an extension page (Chrome) for storage and messages; null in Firefox.
+async function bugHuntSuite(page, ext, mockTab) {
+  await page.bringToFront();
+  const rectOf = (p, sel) => p.evaluate((sel) => { const e = document.querySelector(sel); const r = e.getBoundingClientRect(); return { hidden: e.hidden, top: r.top, bottom: r.bottom, text: e.textContent }; }, sel);
+
+  // A hidden Run button before the visible one (a copy for another screen size).
+  await step(async () => {
+    await open(page, 'hidden-run');
+    await page.evaluate(() => { const b = document.querySelector('ms-run-button button'); const c = b.cloneNode(true); c.hidden = true; b.before(c); });
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(250);
+    await page.keyboard.type('past the hidden one');
+    await sleep(400);
+    const st = await page.evaluate(() => ({ nosend: document.querySelector('#asf-root').hasAttribute('data-nosend'), catcher: !!document.querySelector('#asf-catch:not([hidden])') }));
+    await ctrlEnter(page);
+    await sleep(900);
+    const sent = (await stats(page)).sent;
+    check('a hidden Run button before the visible one: the visible one is used', !st.nosend && st.catcher && sent[0] === 'past the hidden one', JSON.stringify({ ...st, sent }));
+  });
+
+  // The same short prompt typed into AI Studio's box right after sending it.
+  await step(async () => {
+    await open(page, 'repeat-send');
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(250);
+    await page.keyboard.type('yes');
+    await ctrlEnter(page);
+    await sleep(700);
+    await page.keyboard.press('Escape');
+    await sleep(100);
+    await setNative(page, 'yes');
+    await altQ(page);
+    await sleep(250);
+    const r = { sent: (await stats(page)).sent, fast: await fast(page), native: await native(page) };
+    check('the same prompt typed into AI Studio\'s box right after sending it is taken in, not ignored', r.sent.length === 1 && r.fast === 'yes' && r.native === '', JSON.stringify(r));
+    await setFast(page, '');
+    await page.keyboard.press('Escape');
+  });
+
+  // No Run button: ⋯ and ↑ sit side by side at the bottom right, clear of the text.
+  await step(async () => {
+    await open(page, 'noprompt');
+    await altQ(page);
+    await sleep(300);
+    const o = await page.evaluate(() => {
+      const root = document.querySelector('#asf-root'), f = document.querySelector('#asf-frame'), ta = f.contentDocument.querySelector('textarea');
+      return { nosend: root.hasAttribute('data-nosend'), moreLeft: root.querySelector('.asf-more').getBoundingClientRect().left,
+        textRight: f.getBoundingClientRect().left + ta.clientWidth - parseFloat(getComputedStyle(ta).paddingRight) };
+    });
+    check('no Run button (the box floats with ↑): ⋯ doesn\'t cover the text', o.nosend && o.moreLeft >= o.textRight - 0.5, JSON.stringify(o));
+    await page.keyboard.press('Escape');
+  });
+
+  // A box dragged up to the top of the window: the menu and the status message stay on
+  // screen; a click in the box closes the menu.
+  await step(async () => {
+    await open(page, 'tall-box');
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(300);
+    let g = await geom(page);
+    await page.mouse.move(g.root.cx, g.root.top + 3);
+    await page.mouse.down();
+    await page.mouse.move(g.root.cx, 300, { steps: 4 });
+    await page.mouse.move(g.root.cx, 20, { steps: 4 });
+    await page.mouse.up();
+    await sleep(300);
+    g = await geom(page);
+    await page.mouse.click(g.root.left + 60, g.root.bottom - 20); // into the editor
+    await sleep(100);
+    await setFast(page, '');
+    await ctrlEnter(page); // "Nothing to send"
+    await sleep(150);
+    const toastR = await rectOf(page, '#asf-toast');
+    await page.click('#asf-root .asf-more');
+    await sleep(150);
+    const menuR = await rectOf(page, '#asf-menu');
+    check('a box reaching the top of the window: the ⋯ menu and the status message stay on screen',
+      g.root.top < 60 && !toastR.hidden && toastR.top >= 0 && !menuR.hidden && menuR.top >= 0 && menuR.bottom <= g.vh, JSON.stringify({ rootTop: g.root.top, toastR, menuR }));
+    await page.mouse.click(g.root.left + 60, g.root.bottom - 20);
+    await sleep(150);
+    check('a click in the fast box closes the ⋯ menu', (await rectOf(page, '#asf-menu')).hidden);
+    // Back to AI Studio's size.
+    await page.click('#asf-root .asf-more');
+    await sleep(150);
+    await page.evaluate(() => [...document.querySelectorAll('#asf-menu .asf-item')].find((b) => /Reset box size/.test(b.textContent)).click());
+    await sleep(300);
+  });
+
+  // Compare mode: moving to the other box while a send is in flight.
+  await step(async () => {
+    await open(page, 'compare-midsend');
+    await page.evaluate(() => { window.runDelay = 600; });
+    await page.click('[data-side="right"] textarea');
+    await sleep(250);
+    await page.keyboard.type('Right Draft');
+    await sleep(500);
+    await page.click('[data-side="left"] textarea');
+    await sleep(250);
+    await page.keyboard.type('Left Prompt');
+    await ctrlEnter(page);
+    await sleep(150);
+    await page.click('[data-side="right"] textarea');
+    await sleep(1200);
+    const sent = (await stats(page)).sent, right = await fast(page);
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForSelector('#asf-launch');
+    await sleep(500);
+    await page.click('[data-side="left"] textarea');
+    await sleep(400);
+    const leftAfter = await fast(page);
+    check('compare mode, switching boxes while a send goes out: the sent text isn\'t kept as a draft', sent.length === 1 && sent[0] === 'left: Left Prompt' && right === 'Right Draft' && leftAfter === '', JSON.stringify({ sent, right, leftAfter }));
+    await page.click('[data-side="right"] textarea');
+    await sleep(300);
+    await setFast(page, '');
+    await sleep(600);
+  });
+  await step(async () => {
+    await open(page, 'compare-fail');
+    await page.evaluate(() => { window.blockSide = 'left'; });
+    await page.click('[data-side="right"] textarea');
+    await sleep(250);
+    await page.keyboard.type('Right Draft');
+    await sleep(500);
+    await page.click('[data-side="left"] textarea');
+    await sleep(250);
+    await page.keyboard.type('Left Failed');
+    await ctrlEnter(page);
+    await sleep(200);
+    await page.click('[data-side="right"] textarea');
+    await sleep(6200); // Run never enables: 4 s, then the shortcut, then 1.5 s
+    const right = await fast(page);
+    await page.click('[data-side="left"] textarea');
+    await sleep(300);
+    const left = await fast(page);
+    check('compare mode, a send that fails after you switched boxes: the text goes back to its own box', right === 'Right Draft' && left === 'Left Failed' && !(await stats(page)).sent.length, JSON.stringify({ right, left }));
+    await setFast(page, '');
+    await page.click('[data-side="right"] textarea');
+    await sleep(300);
+    await setFast(page, '');
+    await sleep(600);
+  });
+
+  if (BROWSER === 'firefox') {
+    // A flex column chat, and page.js from before 1.5.0 still in the page (the extension was updated in an open tab).
+    await step(async () => {
+      const t = await mockTab();
+      await t.bringToFront();
+      await t.evaluateOnNewDocument(() => { window[Symbol.for('aistudio-lag-fix.page')] = true; });
+      await open(t, 'freeze-flex');
+      await t.evaluate(() => { const sc = document.querySelector('ms-autoscroll-container'); sc.style.display = 'flex'; sc.style.flexDirection = 'column'; sc.scrollTop = sc.scrollHeight; });
+      await sleep(1600);
+      const st = await t.evaluate(() => {
+        const off = [...document.querySelectorAll('ms-chat-turn[data-asf-off]')];
+        return { off: off.length, kept: off.every((x) => Math.abs(x.getBoundingClientRect().height - parseFloat(x.style.getPropertyValue('--asf-h'))) < 0.5) };
+      });
+      check('Firefox: frozen turns keep their height in a flex column', st.off >= 10 && st.kept, JSON.stringify(st));
+      const jump = await t.evaluate(() => {
+        const x = document.querySelector('#turn-3');
+        const wasOff = x.hasAttribute('data-asf-off');
+        x.firstElementChild.scrollIntoView({ block: 'start' });
+        return { wasOff, off: x.hasAttribute('data-asf-off'), h: Math.round(x.firstElementChild.getBoundingClientRect().height) };
+      });
+      check('Firefox: scrolling to a frozen turn thaws it, also with an older page.js in the page', jump.wasOff && !jump.off && jump.h > 20, JSON.stringify(jump));
+      await t.close();
+      await page.bringToFront();
+    });
+  }
+
+  if (!ext) return;
+
+  // ---- Chrome only: these need an extension page ----
+
+  // Tabs that load together as the browser starts all get the same session id.
+  await step(async () => {
+    const ids = await ext.evaluate(async () => {
+      await chrome.storage.session.remove('sess');
+      return Promise.all([1, 2, 3].map(() => new Promise((r) => chrome.runtime.sendMessage({ asf: 'tabId' }, (x) => r(x && x.sess)))));
+    });
+    check('tabs asking together get one session id', ids.every((s) => s && s === ids[0]), JSON.stringify(ids));
+  });
+
+  // A new-chat tab closed and reopened (Ctrl+Shift+T) keeps its own id and draft.
+  await step(async () => {
+    const sess = await ext.evaluate(() => new Promise((r) => chrome.runtime.sendMessage({ asf: 'tabId' }, (x) => r(x.sess))));
+    const clear = () => ext.evaluate(async () => { const all = await chrome.storage.local.get(null); await chrome.storage.local.remove(Object.keys(all).filter((k) => k.startsWith('draft:/prompts/new_chat'))); });
+    await clear();
+    await ext.evaluate((sess) => chrome.storage.local.set({
+      'draft:/prompts/new_chat#reopen1': { text: 'my own draft', at: Date.now() - 60000, tab: 999991, sess },
+      'draft:/prompts/new_chat#closed2': { text: 'another tab\'s', at: Date.now(), tab: 999992, sess },
+    }), sess);
+    const t = await mockTab();
+    await t.evaluateOnNewDocument((sess) => {
+      if (!sessionStorage.getItem('asfTab')) { sessionStorage.setItem('asfTab', 'reopen1'); sessionStorage.setItem('asfTabOf', '999991'); sessionStorage.setItem('asfSessOf', sess); }
+    }, sess);
+    await t.goto('https://aistudio.google.com/prompts/new_chat', { waitUntil: 'load' });
+    await t.waitForSelector('#asf-launch');
+    await sleep(600);
+    await altQ(t);
+    await sleep(300);
+    const r = { text: await fast(t), tab: await t.evaluate(() => sessionStorage.getItem('asfTab')) };
+    check('a new-chat tab closed and reopened keeps its own id and draft', r.text === 'my own draft' && r.tab === 'reopen1', JSON.stringify(r));
+    await t.close();
+    await clear();
+    await page.bringToFront();
+  });
+
+  // Text typed in AI Studio's box that happens to end the saved draft, just after the page loads.
+  await step(async () => {
+    await ext.evaluate(() => chrome.storage.local.set({ 'draft:/prompts/suffix': { text: 'Please summarize', at: Date.now() } }));
+    await open(page, 'suffix');
+    await setNative(page, 'summarize');
+    await altQ(page);
+    await sleep(300);
+    const r = { fast: await fast(page), native: await native(page) };
+    check('text typed in AI Studio\'s box that ends the saved draft is kept', r.fast === 'Please summarize\nsummarize' && r.native === '', JSON.stringify(r));
+    await setFast(page, '');
+    await sleep(600);
+    await page.keyboard.press('Escape');
+  });
+
+  // The popup on a phone's screen.
+  await step(async () => {
+    const popup = await browser.newPage();
+    await popup.setViewport({ width: 360, height: 740, isMobile: true, hasTouch: true });
+    await popup.goto(ext.url());
+    await sleep(300);
+    const w = await popup.evaluate(() => ({ inner: innerWidth, scroll: document.documentElement.scrollWidth, meta: !!document.querySelector('meta[name="viewport"]') }));
+    await popup.close();
+    check('popup: fits a phone\'s screen', w.meta && w.inner === 360 && w.scroll <= 360, JSON.stringify(w));
+    await page.bringToFront();
+  });
+
+  await ext.evaluate(async () => { const all = await chrome.storage.local.get(null); await chrome.storage.local.remove(Object.keys(all).filter((k) => /^draft:\/prompts\/(compare|suffix|repeat|hidden-run|tall-box)/.test(k))); });
+}
+
 // The extension reloaded or updated while AI Studio is open (Chrome only: it needs an
 // extension page). Chrome doesn't start content scripts in open tabs by itself.
 async function reloadSuite(page, extId) {
@@ -832,8 +1068,9 @@ try {
   // A tab that serves the mock AI Studio and records errors.
   const mockTab = async () => {
     const t = await browser.newPage();
-    t.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.text()); });
-    t.on('pageerror', (e) => errors.push(String(e)));
+    const noteError = (e) => { errors.push(e); if (process.env.VERBOSE && !/__bidi_args/.test(e)) console.log(`      (page error: ${e.slice(0, 200)})`); };
+    t.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') noteError(m.text()); });
+    t.on('pageerror', (e) => noteError(String(e)));
     await t.setRequestInterception(true);
     t.on('request', (req) => {
       const url = req.url();
@@ -1417,7 +1654,20 @@ try {
   await page.bringToFront();
   if (BROWSER === 'firefox') await fixesSuite(page, null, mockTab); // before the copy that hides older turns
   } // !ONLY
-  if (ONLY && BROWSER === 'firefox') await fixesSuite(page, null, mockTab);
+  if (ONLY === 'fixes' && BROWSER === 'firefox') await fixesSuite(page, null, mockTab);
+
+  // The fixes from the 1.6.0 bug hunt (both browsers; storage checks in Chrome).
+  // Before the Firefox copy that hides older turns. ONLY=bughunt runs just these.
+  if (!ONLY || ONLY === 'bughunt') {
+    const ext = BROWSER === 'chrome' ? await browser.newPage() : null;
+    if (ext) {
+      await ext.goto(`chrome-extension://${extId}/popup.html`);
+      await ext.evaluate(() => chrome.storage.sync.set({ hideOld: false }));
+    }
+    await bugHuntSuite(page, ext, mockTab);
+    if (ext) await ext.close();
+  }
+
   if (!ONLY) {
 
   // Firefox automation can't open extension pages to change a setting, so the
@@ -1438,7 +1688,7 @@ try {
   } // !ONLY
 
   // The fixes from the 1.4.0 audit (Chrome; Firefox runs them above). Last, as they leave drafts behind.
-  if (BROWSER === 'chrome') {
+  if (BROWSER === 'chrome' && ONLY !== 'bughunt') {
     const ext = await browser.newPage();
     await ext.goto(`chrome-extension://${extId}/popup.html`);
     await ext.evaluate(() => chrome.storage.sync.set({ hideOld: false }));
@@ -1447,11 +1697,14 @@ try {
   }
 
   // Last: the extension reloads under the open tab.
-  if (BROWSER === 'chrome') await reloadSuite(page, extId);
+  if (BROWSER === 'chrome' && ONLY !== 'bughunt') await reloadSuite(page, extId);
 
   // __bidi_args errors come from Puppeteer's own WebDriver BiDi plumbing in Firefox, not from the extension.
   // ERR_BLOCKED_BY_CLIENT: the CountTokens request the blocking test blocks on purpose.
-  const relevant = errors.filter((e) => !/favicon|__bidi_args|ERR_BLOCKED_BY_CLIENT/i.test(e));
+  // In Firefox, any page.evaluateOnNewDocument logs 'Permission denied to access property "length"',
+  // with or without the extension (Puppeteer's preload script).
+  const relevant = errors.filter((e) => !/favicon|__bidi_args|ERR_BLOCKED_BY_CLIENT/i.test(e)
+    && !(BROWSER === 'firefox' && /Permission denied to access property "length"/.test(e)));
   check('no console errors or CSP / Trusted Types violations', relevant.length === 0, relevant.join(' | '));
 } catch (e) {
   check('test run finished', false, e.stack);

@@ -101,7 +101,7 @@ ${variant === 'minimap' ? '<ms-prompt-scrollbar class="minimap"></ms-prompt-scro
   // With window.replaceRun, Run and Stop are different <button> elements, swapped as
   // AI Studio's @if (isGenerating()) { Stop } @else { Run } does.
   window.setBusy = (on) => {
-    let b = document.querySelector('ms-run-button button');
+    let b = document.querySelector('ms-run-button button:not([hidden])');
     if (!b) return;
     if (window.replaceRun) { const nb = b.cloneNode(false); b.replaceWith(nb); b = nb; }
     const label = on ? ${JSON.stringify(L.busy)} : ${JSON.stringify(L.idle)};
@@ -137,7 +137,7 @@ ${variant === 'minimap' ? '<ms-prompt-scrollbar class="minimap"></ms-prompt-scro
   });
   document.addEventListener('keydown', () => stats.pageKeydowns++, true);
   const ta = document.querySelector('ms-prompt-input-wrapper textarea') || document.createElement('textarea');
-  const runEl = () => document.querySelector('ms-run-button button') || document.createElement('button');
+  const runEl = () => document.querySelector('ms-run-button button:not([hidden])') || document.createElement('button');
   // window.lockRun: Run never becomes clickable (to test the fallback when it can't be pressed).
   ta.addEventListener('input', () => { stats.inputEvents++; setTimeout(() => { const run = runEl(); if (!run.dataset.busy) run.disabled = !!window.lockRun || !ta.value.trim(); }, 50); });
   // window.keySends: AI Studio's Ctrl+Enter shortcut sends; a new chat then gets its own URL.
@@ -188,7 +188,8 @@ ${variant === 'minimap' ? '<ms-prompt-scrollbar class="minimap"></ms-prompt-scro
 }
 
 // Compare mode: two panes side by side, each with its own prompt box and Run button.
-// stats.sent records "left: text" or "right: text".
+// stats.sent records "left: text" or "right: text". Hooks: window.runDelay (ms until Run
+// is enabled after typing), window.blockSide ('left' or 'right': that Run never enables).
 function comparePage(turnCount) {
   const turns = Array.from({ length: turnCount }, (_, i) => `<ms-chat-turn><div class="turn">${'lorem ipsum dolor sit amet '.repeat(12)}</div></ms-chat-turn>`).join('');
   const pane = (side) => `<div class="pane"><ms-autoscroll-container>${turns}</ms-autoscroll-container>
@@ -212,7 +213,7 @@ function comparePage(turnCount) {
   window.stats = { sent: [] };
   for (const w of document.querySelectorAll('ms-prompt-input-wrapper')) {
     const ta = w.querySelector('textarea'), run = w.querySelector('button');
-    ta.addEventListener('input', () => setTimeout(() => { run.disabled = !ta.value.trim(); }, 50));
+    ta.addEventListener('input', () => setTimeout(() => { if (window.blockSide !== w.dataset.side) run.disabled = !ta.value.trim(); }, window.runDelay || 50));
     run.addEventListener('click', () => { stats.sent.push(w.dataset.side + ': ' + ta.value); ta.value = ''; run.disabled = true; });
   }
 </script></body></html>`;

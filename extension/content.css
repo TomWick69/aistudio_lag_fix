@@ -24,14 +24,17 @@ html:not([data-asf-cv-off]) [data-asf-turn] {
    --asf-h, their measured height). Firefox restyles off-screen content-visibility:
    auto turns all the same; contents that are display: none it doesn't style at all.
    The turn keeps its height, so the scrollbar and scroll position don't move. Off
-   while find in page may be open, so find can search every turn. */
+   while find in page may be open, so find can search every turn.
+   min-height and flex: none hold that height in a flex column too, where a turn with
+   no contents would otherwise shrink to its padding. */
 html:not([data-asf-cv-off]):not([data-asf-find]) ms-chat-turn[data-asf-off]:not([data-asf-old]),
 html:not([data-asf-cv-off]):not([data-asf-find]) [data-asf-turn][data-asf-off]:not([data-asf-old]) {
   display: block !important;
   box-sizing: border-box !important;
   height: var(--asf-h) !important;
-  min-height: 0 !important;
+  min-height: var(--asf-h) !important;
   max-height: none !important;
+  flex: none !important;
 }
 html:not([data-asf-cv-off]):not([data-asf-find]) ms-chat-turn[data-asf-off] > *,
 html:not([data-asf-cv-off]):not([data-asf-find]) [data-asf-turn][data-asf-off] > * {
@@ -241,6 +244,9 @@ ms-chat-turn[data-asf-jump],
     width: 36px;
     height: 32px;
     font-size: 18px;
+  }
+  #asf-root .asf-grip {
+    height: 12px;
   }
 }
 

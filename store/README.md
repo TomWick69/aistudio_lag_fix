@@ -16,7 +16,7 @@ Everything the Chrome Web Store and addons.mozilla.org (AMO) ask for, ready to p
 2. The popup, with **This tab** showing turns found.
 3. Optional: "Hide older turns", with the pill at the top of the chat.
 
-Before each upload: bump `version` in `extension/manifest.json` and `package.json`, add a CHANGELOG entry, then `npm test`, `npm run test:firefox`, `npm run build`, and `npx web-ext lint --source-dir dist/firefox` (should say 0 errors, 0 warnings).
+Before each upload: bump `version` in `extension/manifest.json`, `package.json` and the first two `"version"` entries in `package-lock.json`, add a CHANGELOG entry, then `npm test`, `npm run test:firefox`, `npm run build`, and `npx web-ext lint --source-dir dist/firefox` (should say 0 errors, 0 warnings).
 
 ---
 
@@ -48,11 +48,11 @@ This extension fixes that:
 • Optional: block AI Studio's live token counting while you type.
 • Drafts are saved per chat, on your device, and come back after a reload.
 
-Private by design: no data is collected or sent anywhere, no analytics, no remote code. It only runs on aistudio.google.com.
+Private by design: no data is collected or sent anywhere, no analytics, no remote code. It only runs on aistudio.google.com. In private windows, drafts are never saved to disk.
 
 Open source (MIT): https://github.com/TomWick69/aistudio_lag_fix
 
-Google AI Studio is a trademark of Google LLC. This extension is not made by, affiliated with or endorsed by Google.
+Google AI Studio is a trademark of Google LLC. Use of this trademark is subject to Google Permissions. This extension is not made by, affiliated with or endorsed by Google.
 ```
 
 ### Privacy practices
@@ -65,7 +65,7 @@ Removes typing lag in long Google AI Studio chats, by giving the prompt a lightw
 
 - **Permission justifications:**
   - **storage:** `Saves the user's settings, and unsent text typed in the compose box (drafts) so it survives a reload. Stored only in the browser.`
-  - **scripting:** `Starts the extension in Google AI Studio tabs that were already open when it was installed or updated, so the user doesn't have to reload them. Only injects the extension's own packaged files, only on aistudio.google.com.`
+  - **scripting:** `Starts the extension in Google AI Studio tabs that were already open when it was installed or updated, so the user doesn't have to reload them, and hands over any text the user was typing so nothing is lost. Also used by the popup's "Start it in this tab" button when the browser didn't start it. Only injects the extension's own packaged files (content.js, page.js, content.css), only on aistudio.google.com.`
   - **declarativeNetRequest:** `An optional setting (off by default) blocks Google AI Studio's CountTokens requests, which re-send the whole conversation on each edit and slow the page down. Uses a static rule packaged with the extension.`
   - **Host permission (https://aistudio.google.com/\*):** `The extension only works on Google AI Studio: its content script adds the compose box to that site. It runs nowhere else.`
 - **Are you using remote code?** No.
@@ -113,6 +113,10 @@ The extension only runs on https://aistudio.google.com/ (needs a Google account 
 3. Alt+Q or the ✎ button toggles the box.
 
 Permissions: "scripting" injects the extension's own packaged content.js/page.js/content.css into AI Studio tabs already open at install/update (Chromium doesn't do that by itself; Firefox mostly does, so it checks first and skips tabs that already run it). "declarativeNetRequest" is for an optional, off-by-default rule that blocks AI Studio's CountTokens requests. No remote code, no network requests, no data collected.
+
+page.js ("world": "MAIN"): a short script (under 60 lines) that wraps Element.prototype.scrollIntoView / scrollIntoViewIfNeeded. Before the scroll, it dispatches a DOM event when the target is inside a chat turn the extension has hidden or (in Firefox) frozen, so content.js can show that turn first and the scroll lands. It reads nothing else, calls no extension APIs and sends nothing. It must run in the page's world because AI Studio's own code calls scrollIntoView.
+
+window.wrappedJSObject / cloneInto (content.js, forwardFiles): when files are dropped or pasted onto the extension's compose box, they're forwarded to AI Studio's own prompt box as a drop/paste event. The DataTransfer and event are built in the page's context because an event built in the content script's sandbox reaches the page with its files stripped. Only the user's own dropped/pasted files are passed; nothing is read from the page.
 
 Source: https://github.com/TomWick69/aistudio_lag_fix (npm run build produces the package; files are copied unmodified).
 ```

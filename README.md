@@ -41,7 +41,7 @@ Community reports on the same problem: [2M DOM nodes](https://discuss.ai.google.
 
 AI Studio tabs that are already open start using it at once, with no refresh, also after you update or reload the extension. Text typed in the fast box carries over.
 
-**Opera / Opera GX:** AI Studio is on google.com, and Opera keeps extensions away from Google search sites unless you allow it. If the ✎ button never appears, open `opera://extensions`, click **Details** on AI Studio Lag Fix, and turn on **Allow access to search page results**.
+**Opera / Opera GX:** AI Studio is on google.com, and Opera keeps extensions away from Google search sites unless you allow it. If the ✎ button never appears, open `opera://extensions`, click **Details** on Lag Fix for Google AI Studio™, and turn on **Allow access to search page results**.
 
 ### Firefox for Android
 
@@ -60,7 +60,7 @@ Firefox-based browsers only keep **signed** extensions installed, unless your br
 
   Tested in Zen 1.26b. Regular Firefox release builds ignore this setting. Needs Firefox 140 or newer (ESR 140 included).
 
-**Allow it on AI Studio.** Firefox lets you choose which sites an extension may run on, and may not allow `aistudio.google.com` by itself. If the toolbar icon shows a red **!**, click it and then **Allow on aistudio.google.com**. Or: click the puzzle-piece (Extensions) button, then the ⚙ next to AI Studio Lag Fix, and choose **Always Allow on aistudio.google.com**.
+**Allow it on AI Studio.** Firefox lets you choose which sites an extension may run on, and may not allow `aistudio.google.com` by itself. If the toolbar icon shows a red **!**, click it and then **Allow on aistudio.google.com**. Or: click the puzzle-piece (Extensions) button, then the ⚙ next to Lag Fix for Google AI Studio™, and choose **Always Allow on aistudio.google.com**.
 
 ## Using it
 
@@ -77,7 +77,7 @@ In a long chat (16+ turns, or a page of 40,000+ elements, by default), clicking,
 `Alt+Q` is the key labeled Q on your keyboard. `AltGr+Q` (`@` on German keyboards) and `Option+Q` on a Mac (`œ`) still type their characters.
 
 Also:
-- **Drafts are saved per chat**, locally in your browser, and come back after a reload.
+- **Drafts are saved per chat**, locally in your browser, and come back after a reload. In a private (incognito) window they're kept only while the tab is open, never written to disk.
 - **It won't press Stop for you.** If you send while the model is still responding, your text is kept and you're told to wait. Clicking AI Studio's Stop button yourself still works.
 - **Each chat keeps its own draft** when you switch chats. Text you type in a new chat right after the first send stays when the chat gets its own URL.
 - **Dictation keeps working.** Text that AI Studio puts into its own box, from the mic for example, moves into the fast box once you pause, without being split or repeated.
@@ -106,7 +106,8 @@ Also:
 Full policy: [PRIVACY.md](PRIVACY.md).
 
 - **Nothing leaves your browser.** The extension makes no network requests, has no analytics and collects no data.
-- **What it stores:** settings in `chrome.storage.sync`, and unsent drafts in `chrome.storage.local`, keyed by chat URL. Only the 100 most recent drafts are kept, for up to 60 days.
+- **What it stores:** settings in `chrome.storage.sync`, and unsent drafts in `chrome.storage.local`, keyed by chat URL. Only the 100 most recent drafts are kept, for up to 60 days. Drafts typed in a private window are kept in memory only, never in storage.
+- **On AI Studio's page:** three tab ids in the tab's `sessionStorage` (`asfTab`, `asfTabOf`, `asfSessOf`), so each new-chat tab keeps its own draft. They're random or browser tab ids, never text, and go away when the tab closes.
 - **Where it runs:** only on `https://aistudio.google.com/*`, and the fast box only on chat pages (`/prompts/…`).
 - **One small script runs in the page's own world** ([`extension/page.js`](extension/page.js)), so it can see when something scrolls to a hidden turn. It reads nothing else and sends nothing anywhere.
 - **Permissions:**

@@ -40,10 +40,16 @@
   // new copy sets up, and passes on its unsent text.
   const GEN = Math.random().toString(36).slice(2, 10);
   const html0 = document.documentElement;
+  // Did an earlier copy run in this page? It may have put its unsent text back into
+  // AI Studio's box as it stopped (see absorbNative). A copy that stopped on its own
+  // leaves data-asf-gave; in Chrome, it also leaves __asfLoaded set to null.
+  const hadEarlierCopy = prev !== undefined || html0.hasAttribute('data-asf-gen') || html0.hasAttribute('data-asf-gave');
+  html0.removeAttribute('data-asf-gave');
   html0.setAttribute('data-asf-gen', GEN);
   window.__asfLoaded = { gen: GEN, alive };
   try { document.dispatchEvent(new Event('asf-takeover')); } catch (_) { /* no document yet */ }
-  // Text the earlier copy had in its box, for its chat: { path, key, text }.
+  // Text the earlier copy had in its box, for its chat: { path, pane, text }. Kept
+  // until the box it belongs to is opened (in compare mode, maybe not the first one).
   let carried = null;
   try { carried = JSON.parse(html0.getAttribute('data-asf-carry') || 'null'); } catch (_) { carried = null; }
   html0.removeAttribute('data-asf-carry');
@@ -310,30 +316,39 @@
   const isBusy = (b) => !!b && runState(b) === 'stop';
 
   // Markup wins over labels anywhere in the list, so a "Stop dictation" button
-  // that comes first in the page can't be taken for Run/Stop.
+  // that comes first in the page can't be taken for Run/Stop. A button you can't see
+  // (a hidden copy for another screen size, Run kept in the page while Stop shows)
+  // only counts if there's no other; one in a dialog ("Cancel") never does.
   function pickRunOrStop(list) {
-    let byLabel = null;
+    let byLabel = null, hiddenMarkup = null;
     for (const b of list) {
-      if (b.closest(OWN_UI) || b.closest(TURN_SEL)) continue;
-      if (b.matches(RUN_MARKUP)) return b;
+      if (b.closest(OWN_UI) || b.closest(TURN_SEL) || b.closest(NOT_PROMPT_AREA)) continue;
+      if (b.matches(RUN_MARKUP)) {
+        if (hasSize(b)) return b;
+        if (!hiddenMarkup) hiddenMarkup = b;
+        continue;
+      }
       if (byLabel) continue;
       const l = labelOf(b);
-      if (!NOT_RUN.test(l) && (RUN_WORDS.test(l) || STOP_WORDS.test(l))) byLabel = b;
+      if (!NOT_RUN.test(l) && (RUN_WORDS.test(l) || STOP_WORDS.test(l)) && hasSize(b)) byLabel = b;
     }
-    return byLabel;
+    return byLabel || hiddenMarkup;
   }
 
   // `readOnly`: don't learn Run's idle label from it (for the popup's diagnostics).
   function findRunButton(prompt, readOnly) {
     const note = readOnly ? (b) => b : noteRunButton;
     // Search outward from the prompt box first, to get *its* Run button.
-    let scope = prompt && prompt.parentElement;
+    // One that can't be seen is kept only in case no visible one turns up further out.
+    let scope = prompt && prompt.parentElement, unseen = null;
     for (let i = 0; i < 7 && scope && scope !== document.body; i++, scope = scope.parentElement) {
       const b = pickRunOrStop(scope.querySelectorAll('button, [role="button"]'));
-      if (b) return note(b);
+      if (b && hasSize(b)) return note(b);
+      if (b && !unseen) unseen = b;
     }
     if (prompt && !prompt.isConnected) return null; // a box that's gone has no Run button; never use another chat's
-    return note(pickRunOrStop(document.querySelectorAll(RUN_SELECTORS)));
+    const b = pickRunOrStop(document.querySelectorAll(RUN_SELECTORS));
+    return note(b && (hasSize(b) || !unseen) ? b : unseen);
   }
 
   // ---------------------------------------------------------------------------
@@ -602,12 +617,14 @@
       composeWait = null;
     };
     composeWait = t;
-    t.addEventListener('compositionend', done, true);
-    t.addEventListener('input', done, true);
-    t.addEventListener('blur', cancel, true);
+    const opts = { capture: true, signal: ac.signal }; // removed by teardown() too
+    t.addEventListener('compositionend', done, opts);
+    t.addEventListener('input', done, opts);
+    t.addEventListener('blur', cancel, opts);
   }
 
   // These listen on window in the capture phase, so they run before any listener AI Studio adds.
+  // (The menu is closed from inside the editor's iframe too: see initFrame.)
   on(window, 'mousedown', (e) => {
     if (menu && !menu.hidden && !menu.contains(e.target) && e.target !== moreBtn) closeMenu();
     if (writing || e.button !== 0 || !e.isTrusted) return;
@@ -622,7 +639,7 @@
 
   on(window, 'keydown', (e) => {
     if (e.key === 'Tab') lastTabAt = performance.now();
-    if (e.key === 'Escape' && menu && !menu.hidden) { closeMenu(); if (panelOpen()) focusEditor(); return; }
+    if (e.key === 'Escape' && menu && !menu.hidden) { e.preventDefault(); closeMenu(); if (panelOpen()) focusEditor(); return; }
 
     if (isAltQ(e) && S.composer && onChatPage()) { // Alt+Q toggles the box
       e.preventDefault();
@@ -711,6 +728,8 @@
     root.append(frame, grip, moreBtn, sendBtn);
     // Tab order: the editor, ⋯, ↑ (when shown), then AI Studio's toolbar.
     root.addEventListener('keydown', (e) => {
+      // Esc on ⋯ or ↑ hides the box, as it does in the editor (with the menu open, it closes that: see the window keydown).
+      if (e.key === 'Escape' && !e.defaultPrevented && ownControls().includes(e.target)) { e.preventDefault(); closePanel(); return; }
       if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return;
       const controls = ownControls();
       const i = controls.indexOf(e.target);
@@ -775,8 +794,8 @@
     d.addEventListener('dragenter', onFrameDrag);
     d.addEventListener('dragover', onFrameDrag);
     d.addEventListener('drop', onFrameDrop);
-    // A click in the box ends find mode, as a click in the page does.
-    d.addEventListener('pointerdown', () => setFindable(false), true);
+    // A click in the box ends find mode and closes the ⋯ menu, as a click in the page does.
+    d.addEventListener('pointerdown', () => { setFindable(false); if (menu && !menu.hidden) closeMenu(); }, true);
     // Find bar closed (focus back from the browser's own UI) into the box.
     if (d.defaultView) d.defaultView.addEventListener('focus', () => setFindable(false));
     if (carry) {
@@ -820,6 +839,7 @@
   }
 
   function syncLook() {
+    readViewH();
     const p = getPrompt(true);
     const newBox = p ? findBox(p) : null;
     if (newBox !== box) { box = newBox; observeBox(); }
@@ -1051,9 +1071,19 @@
 
   let lastBorders = '', lastPad = '', lastH = '', appliedX = '';
   let rootRect = null, cover = null; // last geometry we set, so nothing has to read it back from the page
+  // The height of the window you can see. On a phone, the on-screen keyboard covers
+  // part of the window without resizing it: only the visual viewport shrinks. Read on
+  // resize and when the box is lined up (reading it can lay out the page), never per key.
+  let viewH = window.innerHeight;
+  function readViewH() {
+    const vv = window.visualViewport;
+    // Zoomed in, the visual viewport is small because of the zoom, not a keyboard.
+    viewH = vv && Math.abs(vv.scale - 1) < 0.01 && vv.height > 0 ? Math.min(window.innerHeight, vv.height) : window.innerHeight;
+  }
+  const coarseMQ = matchMedia('(pointer: coarse)'); // a touchscreen: ⋯ is bigger (content.css)
   function layout() {
     if (!panelOpen() || !look) return;
-    const vw = window.innerWidth, vh = window.innerHeight;
+    const vw = window.innerWidth, vh = Math.min(window.innerHeight, viewH);
     const R = region;
     const floating = !R; // AI Studio's box not found: float at the bottom of the window
     root.toggleAttribute('data-floating', floating);
@@ -1092,7 +1122,9 @@
     padL = clamp(Math.round(padL), 4, 64);
     padT = clamp(Math.round(padT), 2, 48);
     padB = clamp(Math.round(padB), 2, 48);
-    padR = clamp(Math.round(padR), 4, 64) + (floating || !R.run ? 40 : 26); // room for ⋯ (and ↑)
+    // Room for ⋯ at the top right, or ⋯ and ↑ side by side at the bottom right (see content.css).
+    const nosend = floating || !R.run, coarse = coarseMQ.matches;
+    padR = Math.max(clamp(Math.round(padR), 4, 64) + (nosend ? 40 : 26), nosend ? (coarse ? 84 : 74) : (coarse ? 40 : 34));
     const pad = `${padT}px ${padR}px ${padB}px ${padL}px`;
     if (pad !== lastPad) { lastPad = pad; ta.style.padding = pad; resetMeasure(); }
 
@@ -1418,10 +1450,17 @@
     applyLook();
   }
 
+  // Above ⋯, or below it if there's no room above (a tall box near the top of the window).
+  let menuH = 0;
   function positionMenu() {
     const r = moreBtn.getBoundingClientRect();
+    const vh = window.innerHeight, h = menuH || 150;
     menu.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
-    menu.style.bottom = (window.innerHeight - r.top + 6) + 'px';
+    if (r.top - 6 - h >= 8 || r.top - 6 - h >= vh - r.bottom - 6 - h) {
+      Object.assign(menu.style, { top: Math.max(8, r.top - 6 - h) + 'px', bottom: 'auto' });
+    } else {
+      Object.assign(menu.style, { top: Math.max(8, Math.min(r.bottom + 6, vh - h - 8)) + 'px', bottom: 'auto' });
+    }
   }
 
   function toggleMenu(e) {
@@ -1429,8 +1468,9 @@
     if (!menu.hidden) { closeMenu(); return; }
     const n = ta ? ta.value.length : 0;
     menuInfo.textContent = n ? `${n.toLocaleString()} chars · ~${Math.ceil(n / 4).toLocaleString()} tokens` : 'Fast compose';
-    positionMenu();
     menu.hidden = false;
+    menuH = menu.offsetHeight; // once per opening; layout() reuses it while you type
+    positionMenu();
     moreBtn.setAttribute('aria-expanded', 'true');
     if (e && e.detail === 0) menu.querySelector('[role="menuitem"]').focus(); // opened from the keyboard
   }
@@ -1441,14 +1481,16 @@
     if (moreBtn) moreBtn.setAttribute('aria-expanded', 'false');
   }
 
-  let toastTimer = 0;
+  // Just above the box; inside its top edge if the box reaches the top of the window.
+  let toastTimer = 0, toastH = 0;
   function positionToast() {
     if (panelOpen() && rootRect) {
       toast.style.left = (rootRect.left + 12) + 'px';
-      toast.style.bottom = Math.round(window.innerHeight - rootRect.top + 8) + 'px';
+      const h = toastH || 30;
+      if (rootRect.top - 8 - h >= 4) Object.assign(toast.style, { top: 'auto', bottom: Math.round(window.innerHeight - rootRect.top + 8) + 'px' });
+      else Object.assign(toast.style, { top: Math.round(Math.max(4, rootRect.top + 8)) + 'px', bottom: 'auto' });
     } else {
-      toast.style.left = '16px';
-      toast.style.bottom = '16px';
+      Object.assign(toast.style, { left: '16px', top: 'auto', bottom: '16px' });
     }
   }
 
@@ -1462,6 +1504,7 @@
     toast.textContent = msg;
     toast.toggleAttribute('data-warn', !!warn);
     toast.hidden = false;
+    toastH = toast.offsetHeight; // once per message; layout() reuses it while you type
     positionToast();
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { toast.hidden = true; }, warn ? 9000 : 3500);
@@ -1490,7 +1533,7 @@
     + '[role="slider"], [role="scrollbar"], [role="navigation"], [role="menuitem"], [tabindex]:not([tabindex="-1"])';
   let launcherSpot = '', tick = 0;
   function launcherSpots() {
-    const vw = window.innerWidth, vh = window.innerHeight, spots = [[vw - 44, vh - 184], [vw - 90, vh - 184]];
+    const vw = window.innerWidth, vh = Math.min(window.innerHeight, viewH), spots = [[vw - 44, vh - 184], [vw - 90, vh - 184]];
     const card = box && box.isConnected ? box : getPrompt();
     if (card) { const r = card.getBoundingClientRect(); if (r.width) spots.push([r.left - 46, r.bottom - 34]); }
     spots.push([vw - 44, vh - 254], [vw - 90, vh - 254]);
@@ -1553,7 +1596,12 @@
   let pane = 0, paneEl = null;
   const paneText = new Map();
   function paneOf(p) {
-    const list = Array.from(document.querySelectorAll(PROMPT_SPECIFIC_SEL)).filter((e) => isCandidate(e));
+    let list = Array.from(document.querySelectorAll(PROMPT_SPECIFIC_SEL)).filter((e) => isCandidate(e));
+    if (list.length < 2 && p.matches(PROMPT_GENERIC_SEL)) {
+      // Renamed markup: generic text boxes side by side, level with this one.
+      const pb = p.getBoundingClientRect().bottom;
+      list = Array.from(document.querySelectorAll(PROMPT_GENERIC_SEL)).filter((e) => isCandidate(e) && Math.abs(e.getBoundingClientRect().bottom - pb) < 40);
+    }
     if (list.length < 2 || !list.includes(p)) return 0;
     return list.map((e) => [e, e.getBoundingClientRect().left]).sort((a, b) => a[1] - b[1]).findIndex(([e]) => e === p);
   }
@@ -1629,6 +1677,11 @@
     return -1;
   }
   const forgetAbsorbed = () => { lastAbsorbed = ''; lastAbsorbAt = -Infinity; };
+  // Typing in AI Studio's box yourself (with the fast box closed): what's there now is
+  // yours, even if it reads the same as what was just sent.
+  on(window, 'input', (e) => {
+    if (lastWritten && e.isTrusted && !writing && e.target && e.target.matches && e.target.matches(PROMPT_ANY)) lastWritten = '';
+  }, true);
 
   // Returns the selection to set in the fast box ({ start, end }), or null for "at the end".
   function absorbNative(immediate) {
@@ -1636,7 +1689,8 @@
     const p = look && look.p && look.p.isConnected ? look.p : getPrompt();
     if (!p || !ta) return null;
     let t = readNative(p);
-    if (!t.trim()) { nativeSeen = ''; return null; }
+    // Empty: AI Studio has cleared what was sent, so the same text typed again is new.
+    if (!t.trim()) { nativeSeen = ''; lastWritten = ''; return null; }
     if (t === lastWritten && performance.now() - lastWriteAt < 15000) return null; // just sent; AI Studio will clear it
     const now = performance.now();
     if (!immediate) {
@@ -1644,8 +1698,9 @@
       if (now - nativeSeenAt < STABLE_MS) return null;
     }
     // Just after this copy started: the text an earlier copy put back into AI Studio's
-    // box as it stopped, which this copy already has from the draft.
-    if (now - startedAt < 8000 && ta.value && (ta.value === t || ta.value.endsWith(t))) {
+    // box as it stopped, which this copy already has from the draft. Only if there
+    // was an earlier copy: otherwise text that happens to end the draft is new.
+    if (hadEarlierCopy && now - startedAt < 8000 && ta.value && (ta.value === t || ta.value.endsWith(t))) {
       writeNative(p, '');
       nativeSeen = '';
       return null;
@@ -1807,6 +1862,19 @@
     return 'key';
   }
 
+  // Once AI Studio has emptied its box after a send, the same text showing up there
+  // again (you typed or dictated it) is new, not the send (see absorbNative). Looked at
+  // a few times over the next seconds: a property read, no layout.
+  function watchCleared(p, text) {
+    const done = () => {
+      if (lastWritten !== text || !p.isConnected) return true;
+      if (!(p.tagName === 'TEXTAREA' ? p.value : p.textContent).trim()) { lastWritten = ''; return true; }
+      return false;
+    };
+    if (done()) return;
+    for (const ms of [150, 500, 1200, 3000]) setTimeout(done, ms);
+  }
+
   // While a send is in flight its text is no longer in the box, but it stays in
   // the saved draft until Run has really been pressed.
   let sending = false, lastSendAt = -Infinity, lastSendPath = '', inFlight = null;
@@ -1831,8 +1899,13 @@
       setStatus("Couldn't tell whether AI Studio's button is Run or Stop, so nothing was sent. Your text is kept: send again when the model has finished, or use AI Studio's box from the ⋯ menu.", true);
       return;
     }
-    const path = lastPath;
-    const restore = () => { ta.value = join(text, ta.value); resetMeasure(); onInput(); };
+    const path = lastPath, sendPane = pane;
+    // Not sent: the text goes back to the box it came from. In compare mode you may
+    // have moved to the other prompt box meanwhile; then it goes back to that box's text.
+    const restore = () => {
+      if (pane === sendPane) { ta.value = join(text, ta.value); resetMeasure(); onInput(); }
+      else paneText.set(sendPane, join(text, paneText.get(sendPane) || ''));
+    };
     sending = true;
     try {
       if (!writeNative(p, text)) { setStatus("Couldn't write into AI Studio's box. Your text is kept.", true); return; }
@@ -1872,7 +1945,13 @@
     } finally {
       inFlight = null;
       sending = false;
-      if (lastPath === path) saveDraftNow();
+      watchCleared(p, text);
+      if (lastPath === path) {
+        saveDraftNow();
+        // Compare mode, moved to the other box meanwhile: the draft of the box this was sent from
+        // still holds the text in flight (see switchPane). Now it's sent, or back in that box's text.
+        if (pane !== sendPane && paneText.has(sendPane)) writeDraft(path, sendPane, paneText.get(sendPane));
+      }
     }
     if (panelOpen()) { focusEditor(); scheduleMeasure(true); }
   }
@@ -1887,12 +1966,32 @@
   // newest DRAFT_MAX are kept, for DRAFT_DAYS, and at most DRAFT_BYTES in all
   // (chrome.storage.local holds 10 MB).
   const DRAFT_MAX = 100, DRAFT_DAYS = 60, DRAFT_BYTES = 6 * 1024 * 1024;
+  // draftLoading: `${path}|${pane}` of the draft being read, so an empty box isn't saved over it meanwhile.
   let draftTimer = 0, pendingDraft = null, draftLoading = null;
+
+  // In a private (incognito) window, nothing is written to disk and nothing is shared
+  // with normal windows: drafts are kept in this tab's memory only. Switching chats
+  // keeps them; closing or reloading the tab forgets them.
+  const PRIVATE = !!safe(() => chrome.extension && chrome.extension.inIncognitoContext);
+  const memDrafts = new Map();
+  const later = (fn) => { if (fn) setTimeout(fn, 0); };
+  const store = PRIVATE ? {
+    get: (key, cb) => later(() => cb(key === null ? Object.fromEntries(memDrafts) : memDrafts.has(key) ? { [key]: memDrafts.get(key) } : {})),
+    set: (obj, cb) => { for (const k of Object.keys(obj)) memDrafts.set(k, obj[k]); later(cb); },
+    remove: (keys, cb) => { for (const k of [].concat(keys)) memDrafts.delete(k); later(cb); },
+  } : {
+    get: (key, cb) => chrome.storage.local.get(key, cb),
+    set: (obj, cb) => (cb ? chrome.storage.local.set(obj, cb) : chrome.storage.local.set(obj)),
+    remove: (keys, cb) => (cb ? chrome.storage.local.remove(keys, cb) : chrome.storage.local.remove(keys)),
+  };
+
   // A new chat has no URL of its own, so its draft is kept per tab: two tabs on
   // a new chat each keep theirs. The tab's id lives in sessionStorage, which a
   // reload keeps and a new tab doesn't. A duplicated tab gets a copy of it too, so
-  // the browser's own id for the tab is kept beside it: a different one means a
-  // copy (or a tab restored after a restart), which then gets an id of its own.
+  // the browser's own id for the tab is kept beside it (asfTabOf), with the id of
+  // that run of the browser (asfSessOf). Another tab's id there means a copy of a
+  // tab that's still open, which gets an id of its own, or this same tab reopened
+  // (Ctrl+Shift+T, or restored after a restart), which keeps its id and its draft.
   const makeTab = () => Math.random().toString(36).slice(2, 10);
   let TAB = (() => {
     try {
@@ -1901,10 +2000,14 @@
       return id;
     } catch (_) { return makeTab(); }
   })();
+  // Every address of a new chat (/prompts/new_chat, /app/prompts/new_chat, /prompts…)
+  // shares one draft, so passing from one to another keeps the text.
+  const NEW_CHAT = '/prompts/new_chat';
+  const draftBase = (path) => 'draft:' + (isNewChatPath(path) ? NEW_CHAT : path);
   // Compare mode keeps a draft per prompt box (see switchPane): the second box's ends in "|pane1".
   const draftKey = (path, inPane = pane) => {
     path = path || lastPath;
-    return 'draft:' + path + (isNewChatPath(path) ? '#' + TAB : '') + (inPane > 0 ? '|pane' + inPane : '');
+    return draftBase(path) + (isNewChatPath(path) ? '#' + TAB : '') + (inPane > 0 ? '|pane' + inPane : '');
   };
   // The browser's id for this tab, and an id for this run of the browser, saved
   // with new-chat drafts: a draft whose tab is gone, or that's from an earlier run
@@ -1922,14 +2025,21 @@
   ask({ asf: 'tabId' }, (r) => {
     browserTab = typeof r.tabId === 'number' ? r.tabId : null;
     browserSess = typeof r.sess === 'string' ? r.sess : '';
-    safe(() => {
-      if (browserTab === null) return;
-      const of = sessionStorage.getItem('asfTabOf');
-      if (of !== null && of !== String(browserTab)) { TAB = makeTab(); sessionStorage.setItem('asfTab', TAB); }
+    const known = () => { tabKnown = true; tabWaiters.splice(0).forEach((fn) => fn()); };
+    let of = null, ofSess = null;
+    safe(() => { of = sessionStorage.getItem('asfTabOf'); ofSess = sessionStorage.getItem('asfSessOf'); });
+    const keep = (fresh) => safe(() => {
+      if (fresh) { TAB = makeTab(); sessionStorage.setItem('asfTab', TAB); }
       sessionStorage.setItem('asfTabOf', String(browserTab));
+      if (browserSess) sessionStorage.setItem('asfSessOf', browserSess);
     });
-    tabKnown = true;
-    tabWaiters.splice(0).forEach((fn) => fn());
+    if (browserTab === null) { known(); return; }
+    // This tab as before (a reload), or one from an earlier run of the browser (restored
+    // after a restart: tab ids start over, so they can't be compared): its id stays.
+    if (of === null || of === String(browserTab) || (ofSess && browserSess && ofSess !== browserSess)) { keep(false); known(); return; }
+    // Copied from a tab that's still open: a duplicate. Closed: this tab, reopened.
+    // No answer: taken for a duplicate, so two tabs never share a draft.
+    ask({ asf: 'tabOpen', tabId: Number(of) }, (o) => { keep(o.open !== false); known(); });
   });
   const draftText = (v) => (typeof v === 'string' ? v : v && typeof v.text === 'string' ? v.text : '');
 
@@ -1946,63 +2056,76 @@
     draftTimer = setTimeout(() => saveDraftNow(), 400);
   }
 
-  function saveDraftNow(path) {
-    clearTimeout(draftTimer);
-    if (!ta) return;
-    path = path || lastPath;
-    const val = inFlight && inFlight.path === path && inFlight.pane === pane ? join(inFlight.text, ta.value) : ta.value;
-    if (!val && draftLoading === path) return; // that chat's draft is still loading: don't erase it
-    const newChat = isNewChatPath(path), myPane = pane;
+  // Saves (or, if empty, removes) the draft of one prompt box of a chat.
+  function writeDraft(path, inPane, val) {
+    const newChat = isNewChatPath(path);
     const write = (retried) => {
-      const key = draftKey(path, myPane); // the box this text is from, even if the write waited
+      const key = draftKey(path, inPane); // the box this text is from, even if the write waited
       const entry = { text: val, at: Date.now() };
       if (newChat && browserTab !== null) entry.tab = browserTab;
       if (newChat && browserSess) entry.sess = browserSess;
       safe(() => (val
-        ? chrome.storage.local.set({ [key]: entry }, () => {
+        ? store.set({ [key]: entry }, () => {
           const err = safe(() => chrome.runtime.lastError);
           // Storage full: drop the oldest drafts, then try once more.
           if (err && !retried && /quota/i.test(err.message || '')) { pruneDrafts(() => write(true)); return; }
           checkStorage(err || null);
         })
-        : chrome.storage.local.remove(key, checkStorage)));
+        : store.remove(key, checkStorage)));
     };
     // A new chat's key needs this tab's ids, known a moment after the page loads.
     if (newChat && !tabKnown) whenTabKnown(() => write(false)); else write(false);
+  }
+
+  function saveDraftNow(path) {
+    clearTimeout(draftTimer);
+    if (!ta) return;
+    path = path || lastPath;
+    const val = inFlight && inFlight.path === path && inFlight.pane === pane ? join(inFlight.text, ta.value) : ta.value;
+    if (!val && draftLoading === path + '|' + pane) return; // that box's draft is still loading: don't erase it
+    writeDraft(path, pane, val);
   }
 
   // `moved`: { from, text }, text just carried over from a new chat that got its
   // own URL (see onRoute). If this chat already had a draft, it's an existing chat
   // you went to instead: that text goes back to the new chat's draft.
   function loadDraft(moved) {
-    const path = lastPath, newChat = isNewChatPath(path), myPane = pane;
-    // Text an earlier copy of this script still had in its box for this chat: newer than the saved draft.
+    const path = lastPath, newChat = isNewChatPath(path), myPane = pane, loading = path + '|' + myPane;
+    // Text an earlier copy of this script still had in its box for this chat: newer than
+    // the saved draft. It's for one prompt box: in compare mode, maybe not this one yet.
     let carry = null;
-    if (carried && carried.path === path && (carried.pane || 0) === myPane && typeof carried.text === 'string') carry = carried.text;
-    carried = null;
-    draftLoading = path;
+    if (carried && (carried.path !== path || typeof carried.text !== 'string')) carried = null;
+    if (carried && (carried.pane || 0) === myPane) { carry = carried.text; carried = null; }
+    draftLoading = loading;
     const run = () => {
       const key = draftKey(path, myPane);
-      safe(() => chrome.storage.local.get(key, (r) => {
-        if (draftLoading === path) draftLoading = null;
+      safe(() => store.get(key, (r) => {
+        if (draftLoading === loading) draftLoading = null;
         if (path !== lastPath || myPane !== pane) return; // moved on to another chat (or box) meanwhile
-        const v = carry !== null ? carry : draftText(r && r[key]);
+        const own = draftText(r && r[key]);
+        const v = carry !== null ? carry : own;
         if (moved && v && ta) {
-          const fromKey = 'draft:' + moved.from + (isNewChatPath(moved.from) ? '#' + TAB : '');
-          safe(() => chrome.storage.local.set({ [fromKey]: { text: moved.text, at: Date.now(), tab: browserTab, sess: browserSess } }, checkStorage));
+          writeDraft(moved.from, 0, moved.text);
           if (ta.value.startsWith(moved.text)) ta.value = ta.value.slice(moved.text.length).replace(/^\n/, '');
         }
-        if (v) { useDraft(v); if (carry !== null || moved) saveDraftSoon(); return; }
+        if (v) {
+          useDraft(v);
+          if (carry !== null || moved) { if (ta) saveDraftSoon(); else writeDraft(path, myPane, v); }
+          // A new chat's draft is saved again with this tab's ids: if the tab was closed
+          // and reopened, the old ones would let another new chat take it.
+          else if (newChat) writeDraft(path, myPane, own);
+          return;
+        }
         if (moved) saveDraftSoon(); // the text that moved here is this chat's draft now
-        if (newChat) { // none of its own: take one a closed tab left behind
-          draftLoading = path;
-          ask({ asf: 'adopt', key, base: 'draft:' + path }, (a) => useDraft(typeof a.text === 'string' ? a.text : ''));
+        if (newChat && !PRIVATE) { // none of its own: take one a closed tab left behind
+          draftLoading = loading;
+          ask({ asf: 'adopt', key, base: draftBase(path) }, (a) => useDraft(typeof a.text === 'string' ? a.text : ''));
         }
       }));
     };
     if (newChat && !tabKnown) whenTabKnown(run); else run();
     function useDraft(v) {
-      if (draftLoading === path) draftLoading = null;
+      if (draftLoading === loading) draftLoading = null;
       if (!v || path !== lastPath || myPane !== pane) return;
       if (!ta) { pendingDraft = v; return; }
       if (ta.value === v || ta.value.startsWith(v + '\n')) return; // already there
@@ -2018,7 +2141,7 @@
   // current draft always stays.
   function pruneDrafts(done) {
     const finish = () => { if (typeof done === 'function') done(); };
-    if (!safe(() => { chrome.storage.local.get(null, (all) => {
+    if (!safe(() => { store.get(null, (all) => {
       if (!all) { finish(); return; }
       const cutoff = Date.now() - DRAFT_DAYS * 864e5, mine = draftKey();
       const drafts = Object.keys(all).filter((k) => k.startsWith('draft:'))
@@ -2031,7 +2154,7 @@
         if (kept >= DRAFT_MAX - 1 || (d.at && d.at < cutoff) || total + d.size > DRAFT_BYTES) drop.push(d.k);
         else { kept++; total += d.size; }
       }
-      if (drop.length) chrome.storage.local.remove(drop, finish); else finish();
+      if (drop.length) store.remove(drop, finish); else finish();
     }); return true; })) finish();
   }
 
@@ -2092,6 +2215,7 @@
   function setOld(t, old) {
     if (old === t.hasAttribute('data-asf-old')) return;
     if (old) {
+      if (t.hasAttribute('data-asf-off')) thawTurn(t); // hidden now, not frozen (Firefox): one or the other
       t.setAttribute('data-asf-old', '');
       if (!t.hasAttribute('hidden')) t.setAttribute('hidden', 'until-found');
     } else {
@@ -2134,10 +2258,10 @@
     if (!el.isConnected) return;
     const delta = el.getBoundingClientRect().top - top;
     if (Math.abs(delta) < 1) return;
-    for (let n = el.parentElement; n && n !== document.documentElement; n = n.parentElement) {
+    for (let n = el.parentElement; n; n = n.parentElement) { // up to the page itself, if that's what scrolls
       if (n.scrollHeight <= n.clientHeight + 1) continue;
-      const oy = getComputedStyle(n).overflowY;
-      if (oy !== 'auto' && oy !== 'scroll' && n !== document.scrollingElement) continue;
+      const oy = n === document.scrollingElement ? 'auto' : getComputedStyle(n).overflowY;
+      if (oy !== 'auto' && oy !== 'scroll') continue;
       if (n.scrollTop + n.clientHeight >= n.scrollHeight - 2 && delta < 0) return; // at the bottom: stay there
       n.scrollTop += delta;
       return;
@@ -2381,7 +2505,7 @@
       if (isNewChatPath(from) && from === lastSendPath && isChatPath(to) && !isNewChatPath(to)
         && performance.now() - lastSendAt < 30000 && !inFlight && pane === 0) {
         lastSendAt = -Infinity;
-        safe(() => chrome.storage.local.remove(draftKey(from)));
+        safe(() => store.remove(draftKey(from)));
         if (ta.value) moved = { from, text: ta.value };
       } else {
         saveDraftNow(from); // each chat keeps its own draft
@@ -2396,6 +2520,7 @@
     bypass = false;
     showAllOnce = false;
     revealTurn = null;
+    linkText = ''; // a link to text was for the chat the page opened with
     promptCache = null; chosenPrompt = null;
     unGrow();
     lastTurnCount = -1; lastLimit = -1;
@@ -2413,11 +2538,14 @@
   timers.push(setInterval(checkRoute, 250));
 
   let resizePending = false;
-  on(window, 'resize', () => {
+  const onResize = () => {
     if (resizePending) return;
     resizePending = true;
-    requestAnimationFrame(() => { resizePending = false; placeLauncher(); refreshLook(); });
-  }, { passive: true });
+    requestAnimationFrame(() => { resizePending = false; readViewH(); placeLauncher(); refreshLook(); });
+  };
+  on(window, 'resize', onResize, { passive: true });
+  // A phone's on-screen keyboard opening or closing (see readViewH).
+  safe(() => { if (window.visualViewport) on(window.visualViewport, 'resize', onResize, { passive: true }); });
 
   // Light/dark switches (AI Studio's own setting or the system's) recolor our UI.
   let themeKey = '', appRoot = null;
@@ -2468,13 +2596,14 @@
     if (window.__asfLoaded && window.__asfLoaded.gen === GEN) window.__asfLoaded = null;
     if (DEBUG) log(replaced ? 'stopped: a newer copy took over' : 'stopped: the extension was updated, disabled or removed');
     if (replaced) return;
+    const html = document.documentElement;
     safe(() => {
       if (ta && ta.value.trim()) {
         const p = getPrompt(true);
-        if (p) writeNative(p, join(readNative(p), ta.value));
+        // The next copy to start here knows this text came from a copy, not from you (see absorbNative).
+        if (p && writeNative(p, join(readNative(p), ta.value))) html.setAttribute('data-asf-gave', '');
       }
     });
-    const html = document.documentElement;
     html.removeAttribute('data-asf-hide');
     html.removeAttribute('data-asf-cv-off');
     html.removeAttribute('data-asf-freeze');
@@ -2488,11 +2617,22 @@
   on(document, 'asf-takeover', () => {
     if (isCurrent()) return;
     safe(() => {
-      const text = !ta ? '' : inFlight && inFlight.path === lastPath ? join(inFlight.text, ta.value) : ta.value;
+      // Text in flight from the other prompt box (compare mode) is in that box's saved draft already.
+      const text = !ta ? '' : inFlight && inFlight.path === lastPath && inFlight.pane === pane ? join(inFlight.text, ta.value) : ta.value;
       if (text.trim()) document.documentElement.setAttribute('data-asf-carry', JSON.stringify({ path: lastPath, pane, text }));
     });
     teardown();
   });
+
+  // AI Studio's Run (or Stop) button, found without reading the page's layout.
+  const runHosts = document.getElementsByTagName('ms-run-button'); // live collection
+  function quickRun() {
+    for (const h of runHosts) {
+      if (h.closest(TURN_SEL)) continue;
+      return h.querySelector('button') || h;
+    }
+    return null;
+  }
 
   timers.push(setInterval(() => {
     if (!alive() || !isCurrent()) { teardown(); return; }
@@ -2505,7 +2645,8 @@
     if (launcher) launcher.hidden = !S.composer || !onChatPage();
     // While a reply streams in, nothing here forces AI Studio's page to lay out
     // (reading positions would): the ResizeObserver and resize events cover moves then.
-    const streaming = !!runBtn && runBtn.isConnected && isBusy(runBtn);
+    // With the box closed, Run is looked up by its markup alone (no layout).
+    const streaming = isBusy(runBtn && runBtn.isConnected ? runBtn : quickRun());
     if (++tick % 3 === 1 && !streaming) placeLauncher(); // AI Studio's panels open and close; every 3 s is plenty
     checkTheme();
     if (panelOpen()) {
@@ -2517,6 +2658,10 @@
       absorbNative(false);
       if (runBtn && runBtn.isConnected) noteRunButton(runBtn);
       updateCatcher(); // Run may have turned into Stop, or back
+    } else if (lastWritten && look && look.p && look.p.isConnected) {
+      // AI Studio has cleared what was sent: the same text typed there again is new (see absorbNative).
+      const p = look.p;
+      if (!(p.tagName === 'TEXTAREA' ? p.value : p.textContent).trim()) lastWritten = '';
     }
   }, 1000));
 
@@ -2542,8 +2687,9 @@
     if (!S.skipOffscreen || typeof Element.prototype.checkVisibility !== 'function') return null;
     let skipped = 0;
     for (const t of turns) {
+      if (t.hasAttribute('data-asf-old')) continue; // hidden: counted as hidden, not skipped
       if (t.hasAttribute('data-asf-off')) { skipped++; continue; } // frozen (Firefox)
-      if (t.hasAttribute('data-asf-old') || !t.firstElementChild) continue;
+      if (!t.firstElementChild) continue;
       let drawn = false;
       for (let c = t.firstElementChild, i = 0; c && i < 4 && !drawn; c = c.nextElementSibling, i++) {
         drawn = c.checkVisibility({ contentVisibilityAuto: true });
@@ -2583,6 +2729,8 @@
   applySettings();
   checkTheme(); // the theme as it is now, so the first change is seen as one
   loadDraft();
+  // Text carried over for compare mode's other prompt box is saved as its draft, in case it isn't opened soon.
+  if (carried && carried.path === lastPath && carried.pane > 0 && typeof carried.text === 'string') writeDraft(lastPath, carried.pane, carried.text);
   setTimeout(pruneDrafts, 5000);
   if (DEBUG) log('started', { version: safe(() => chrome.runtime.getManifest().version), gen: GEN, carried: !!carried });
 })();

@@ -1,4 +1,4 @@
-// AI Studio Lag Fix: background script.
+// Lag Fix for Google AI Studio: background script.
 //
 // 1. Starts the extension in AI Studio tabs that were already open when it was
 //    installed, updated, reloaded or given access to the site. Chrome, Opera and
@@ -83,16 +83,24 @@ if (chrome.permissions && chrome.permissions.onAdded) {
 // An id for this run of the browser. storage.session lasts until the browser closes,
 // across restarts of this background script. Tab ids start over when the browser
 // restarts, so a draft saved in an earlier run can't be matched to an open tab.
-async function session() {
-  try {
-    const s = await chrome.storage.session.get('sess');
-    if (s && s.sess) return s.sess;
-    const sess = Math.random().toString(36).slice(2, 12);
-    await chrome.storage.session.set({ sess });
-    return sess;
-  } catch (_) {
-    return ''; // no storage.session: only open tabs tell
+// One read (and, the first time, one write) shared by every caller: tabs that load
+// together as the browser starts must all get the same id, or a draft saved by an
+// open tab would look like one from an earlier run, free for any new chat to take.
+let sessionId = null;
+function session() {
+  if (!sessionId) {
+    sessionId = (async () => {
+      const s = await chrome.storage.session.get('sess');
+      if (s && s.sess) return s.sess;
+      const sess = Math.random().toString(36).slice(2, 12);
+      await chrome.storage.session.set({ sess });
+      return sess;
+    })().catch(() => {
+      sessionId = null; // asked again next time
+      return ''; // no storage.session: only open tabs tell
+    });
   }
+  return sessionId;
 }
 
 const draftText = (v) => (typeof v === 'string' ? v : v && typeof v.text === 'string' ? v.text : '');
@@ -102,7 +110,9 @@ const draftText = (v) => (typeof v === 'string' ? v : v && typeof v.text === 'st
 // before drafts were kept per tab). One request at a time, so two new chats opened
 // together can't both take the same draft.
 let adopting = Promise.resolve();
-function adopt(msg, tabId) {
+function adopt(msg, tabId, incognito) {
+  // Private windows keep no drafts in storage, and take none.
+  if (incognito) return Promise.resolve({ text: '' });
   const run = async () => {
     const all = await chrome.storage.local.get(null);
     const own = draftText(all[msg.key]);
@@ -114,8 +124,11 @@ function adopt(msg, tabId) {
     const leftBehind = ([k, v]) => {
       if (k === base) return true; // saved before drafts were kept per tab
       if (!v || typeof v !== 'object') return false;
+      // Never the draft of a tab that's open, whatever its session id says. (After a
+      // restart, a closed tab's old id can match an open tab's: that draft just waits.)
+      if (typeof v.tab === 'number' && open.has(v.tab)) return false;
       if (sess && v.sess !== sess) return true; // an earlier run of the browser
-      return typeof v.tab === 'number' && v.tab !== tabId && !open.has(v.tab);
+      return typeof v.tab === 'number'; // its tab is closed
     };
     const best = Object.entries(all)
       .filter(([k, v]) => k !== msg.key && (k === base || k.startsWith(base + '#')) && !k.includes('|pane') && draftText(v))
@@ -135,6 +148,11 @@ function adopt(msg, tabId) {
   return result.catch(() => ({ text: '' }));
 }
 
+// Messages from this extension's own pages (the popup, also when a browser shows it
+// in a tab, as Firefox for Android does), not from content scripts.
+const fromOwnPage = (sender) => sender.id === chrome.runtime.id
+  && (!sender.tab || (typeof sender.url === 'string' && sender.url.startsWith(chrome.runtime.getURL(''))));
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || typeof msg.asf !== 'string') return undefined;
   const tabId = sender.tab ? sender.tab.id : null;
@@ -142,11 +160,17 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     session().then((sess) => reply({ tabId, sess }));
     return true; // replies later
   }
-  if (msg.asf === 'adopt' && typeof msg.key === 'string' && typeof msg.base === 'string' && msg.key.startsWith('draft:')) {
-    adopt(msg, tabId).then(reply);
+  // Is the tab with this id still open? A tab's copy of sessionStorage names the tab it
+  // came from: open means a duplicated tab, closed means the same tab, reopened.
+  if (msg.asf === 'tabOpen' && Number.isInteger(msg.tabId)) {
+    Promise.resolve().then(() => chrome.tabs.get(msg.tabId)).then((t) => reply({ open: !!t }), () => reply({ open: false }));
     return true;
   }
-  if (msg.asf === 'start' && typeof msg.tabId === 'number' && !sender.tab) { // from the popup
+  if (msg.asf === 'adopt' && typeof msg.key === 'string' && typeof msg.base === 'string' && msg.key.startsWith('draft:')) {
+    adopt(msg, tabId, !!(sender.tab && sender.tab.incognito)).then(reply);
+    return true;
+  }
+  if (msg.asf === 'start' && typeof msg.tabId === 'number' && fromOwnPage(sender)) {
     startIn(msg.tabId).then((r) => reply({ result: r }));
     return true;
   }

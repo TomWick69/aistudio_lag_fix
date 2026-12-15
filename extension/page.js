@@ -14,9 +14,34 @@
 // listeners or timers. It doesn't read or change anything else on the page.
 (() => {
   'use strict';
+  // Shared by every copy of this script in the page. The wrappers call `hook`, so a
+  // newer copy (the extension was updated while the tab stayed open) swaps in its own
+  // hook instead of wrapping again. Before 1.7.0 the slot held just `true`: that copy
+  // never thawed frozen turns, so a newer one wraps on top of it.
   const KEY = Symbol.for('aistudio-lag-fix.page');
-  if (window[KEY]) return; // Firefox injects again when the extension updates
-  window[KEY] = true;
+  const VERSION = 2;
+
+  // Runs before each scrollIntoView, with the element scrolled to.
+  const hook = (el) => {
+    if (typeof el.closest !== 'function') return;
+    const html = document.documentElement;
+    if (html.hasAttribute('data-asf-hide')) {
+      const turn = el.closest('[data-asf-old]');
+      if (turn) turn.dispatchEvent(new CustomEvent('asf-reveal')); // content.js handles it before the scroll
+    }
+    // Firefox: turns far off-screen are frozen, their contents taken out of the page.
+    if (html.hasAttribute('data-asf-freeze') && el.closest('[data-asf-off]')) {
+      el.dispatchEvent(new CustomEvent('asf-thaw', { bubbles: true }));
+    }
+  };
+
+  const cur = window[KEY];
+  if (cur && typeof cur === 'object') {
+    if (!(cur.v >= VERSION)) { cur.hook = hook; cur.v = VERSION; }
+    return;
+  }
+  const state = { v: VERSION, hook };
+  window[KEY] = state;
 
   for (const name of ['scrollIntoView', 'scrollIntoViewIfNeeded']) {
     const desc = Object.getOwnPropertyDescriptor(Element.prototype, name);
@@ -24,16 +49,7 @@
     const orig = desc.value;
     const wrapped = {
       [name](...args) {
-        const html = document.documentElement;
-        if (html.hasAttribute('data-asf-hide') && typeof this.closest === 'function') {
-          const turn = this.closest('[data-asf-old]');
-          if (turn) turn.dispatchEvent(new CustomEvent('asf-reveal')); // content.js handles it before the scroll
-        }
-        // Firefox: turns far off-screen are frozen, their contents taken out of the page.
-        if (html.hasAttribute('data-asf-freeze') && typeof this.closest === 'function') {
-          const turn = this.closest('[data-asf-off]');
-          if (turn) this.dispatchEvent(new CustomEvent('asf-thaw', { bubbles: true }));
-        }
+        try { state.hook(this); } catch (_) { /* never stand in the way of the scroll */ }
         return orig.apply(this, args);
       },
     }[name];

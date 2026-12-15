@@ -2,11 +2,12 @@
 <html>
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lag Fix for Google AI Studio™</title>
 <style>
   :root { color-scheme: light dark; --fg:#1f1f1f; --muted:#5f6368; --bg:#fff; --line:#e0e0e0; --accent:#1a73e8; }
   @media (prefers-color-scheme: dark) { :root { --fg:#e3e3e3; --muted:#9aa0a6; --bg:#202124; --line:#3c4043; --accent:#8ab4f8; } }
-  body { margin:0; width:340px; padding:14px 16px; font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--fg); background:var(--bg); }
+  body { margin:0; box-sizing:border-box; width:372px; padding:14px 16px; font:13px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; color:var(--fg); background:var(--bg); }
   h1 { font-size:15px; margin:0 0 10px; display:flex; align-items:center; gap:8px; }
   h1 img { width:20px; height:20px; }
   h1 #version { margin-left:auto; font-weight:400; font-size:11px; color:var(--muted); }
@@ -19,7 +20,7 @@
   option { color:var(--fg); background:var(--bg); } /* the opened list, readable in dark mode too */
   input[type=number] { width:56px; }
   input#longNodes { width:76px; }
-  .sub.off, .slider.off { opacity:.45; }
+  .sub.off, .slider.off, .reset.off { opacity:.45; }
   .warn { color:#d93025; }
   @media (prefers-color-scheme: dark) { .warn { color:#f28b82; } }
   #diag { white-space:pre-wrap; font:12px/1.5 ui-monospace,Consolas,monospace; color:var(--muted); margin:0; }
@@ -32,6 +33,9 @@
   .warn-box { border:1px solid #d93025; border-radius:8px; padding:10px; margin-bottom:10px; }
   .action { font:inherit; color:var(--accent); background:transparent; border:1px solid var(--accent); border-radius:6px; padding:4px 10px; cursor:pointer; margin-top:6px; }
   .action:hover { background:color-mix(in srgb, var(--accent) 12%, transparent); }
+  /* Phones (Firefox for Android shows the popup as a page): as wide as the screen. */
+  @media (hover: none) and (pointer: coarse) { body { width:auto; max-width:560px; } }
+  html.phone body { width:auto; max-width:560px; }
 </style>
 </head>
 <body>
@@ -64,11 +68,11 @@
   <section>
     <b>Box size</b>
     <div class="hint">By default the box covers AI Studio's text area exactly. You can also drag its top edge; double-click the edge to reset.</div>
-    <div class="slider"><label for="boxWidth">Width</label><input type="range" id="boxWidth" min="60" max="160" step="5"><output id="boxWidthOut"></output></div>
-    <div class="slider"><label for="boxHeight">Height</label><input type="range" id="boxHeight" min="30" max="1200" step="10"><output id="boxHeightOut"></output></div>
-    <div class="slider"><label for="boxMaxHeight">Max height</label><input type="range" id="boxMaxHeight" min="20" max="85" step="5"><output id="boxMaxHeightOut"></output></div>
-    <div class="slider"><label for="boxFont">Text size</label><input type="range" id="boxFont" min="10" max="24" step="1"><output id="boxFontOut"></output></div>
-    <button type="button" id="resetSize">Reset size</button>
+    <div class="slider" data-parent="composer"><label for="boxWidth">Width</label><input type="range" id="boxWidth" min="60" max="160" step="5"><output id="boxWidthOut"></output></div>
+    <div class="slider" data-parent="composer"><label for="boxHeight">Height</label><input type="range" id="boxHeight" min="30" max="1200" step="10"><output id="boxHeightOut"></output></div>
+    <div class="slider" data-parent="composer"><label for="boxMaxHeight">Max height</label><input type="range" id="boxMaxHeight" min="20" max="85" step="5"><output id="boxMaxHeightOut"></output></div>
+    <div class="slider" data-parent="composer"><label for="boxFont">Text size</label><input type="range" id="boxFont" min="10" max="24" step="1"><output id="boxFontOut"></output></div>
+    <div class="reset" data-parent="composer"><button type="button" id="resetSize">Reset size</button></div>
   </section>
 
   <section>
