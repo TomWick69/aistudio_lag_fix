@@ -212,7 +212,7 @@ $('startHere').addEventListener('click', () => {
     }
     // Opera keeps extensions off Google's sites unless you allow it.
     const opera = /\bOPR\//.test(navigator.userAgent)
-      ? ' In Opera, open the extensions page and turn on "Allow access to search page results" for AI Studio Lag Fix.' : '';
+      ? ' In Opera, open the extensions page and turn on "Allow access to search page results" for Lag Fix for Google AI Studio™.' : '';
     $('startMsg').textContent = `Couldn't start it here (${result || 'no answer'}). Refresh the page.${opera}`;
   });
 });

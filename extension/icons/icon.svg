@@ -1,10 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#4c8df6"/>
-      <stop offset="1" stop-color="#1a5fd0"/>
+    <linearGradient id="bgA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#223254"/>
+      <stop offset="100%" stop-color="#111829"/>
+    </linearGradient>
+    <linearGradient id="barA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#60a5fa"/>
+      <stop offset="100%" stop-color="#2563eb"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#g)"/>
-  <path d="M72 16 34 72h26l-6 40 40-58H68z" fill="#fff"/>
+  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bgA)" stroke="#4f83d1" stroke-opacity="0.65" stroke-width="2.5"/>
+  <!-- Faded off-screen / skipped chat lines above -->
+  <rect x="20" y="25" width="46" height="8" rx="4" fill="#94a3b8" fill-opacity="0.42"/>
+  <rect x="20" y="40" width="32" height="8" rx="4" fill="#94a3b8" fill-opacity="0.24"/>
+  <!-- Fast compose prompt box -->
+  <rect x="16" y="59" width="96" height="49" rx="16" fill="url(#barA)"/>
+  <!-- Balanced interior: typing cursor (left) + bold lightning bolt (center-right) -->
+  <rect x="33" y="71" width="8" height="25" rx="4" fill="#ffffff"/>
+  <path d="M77 65 L56 87 H71 L66 102 L90 79 H75 Z" fill="#ffffff"/>
 </svg>

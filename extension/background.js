@@ -40,7 +40,7 @@ async function showAccess() {
   try {
     chrome.action.setBadgeText({ text: ok ? '' : '!' });
     if (!ok) chrome.action.setBadgeBackgroundColor({ color: '#d93025' });
-    chrome.action.setTitle({ title: ok ? 'AI Studio Lag Fix' : 'AI Studio Lag Fix: needs access to aistudio.google.com (click to allow)' });
+    chrome.action.setTitle({ title: ok ? 'Lag Fix for Google AI Studio™' : 'Lag Fix for Google AI Studio™: needs access to aistudio.google.com (click to allow)' });
   } catch (_) { /* no action API */ }
   return ok;
 }

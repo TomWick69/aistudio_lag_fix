@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.6.0
+
+Ready for the Chrome Web Store and addons.mozilla.org, and for Firefox for Android.
+
+- **New name: Lag Fix for Google AI Studio™.** Store rules don't allow a Google trademark as an extension's name, only "for …". The description says it isn't made by or affiliated with Google.
+- **New logo** (a prompt box with a lightning bolt; no Google-like marks), rendered to every icon size by `npm run icons` (`scripts/icons.mjs`), which also makes the store's promo images in `store/`.
+- **Firefox for Android.** The manifest declares it (`gecko_android`, Firefox 142+, the first Android version that supports the data-collection declaration). On touchscreens, ⋯ always shows and is bigger, menu items are easier to tap, and the resize handle is visible. Tapping AI Studio's box already opened the fast box.
+- **Permanent Firefox add-on ID:** `aistudio-lag-fix@tomwick69`. An unsigned install of an earlier version (ID `aistudio-lag-fix@local`) counts as a different add-on: remove it before installing this one.
+- **Privacy policy** (`PRIVACY.md`), and `store/README.md`: the publishing steps and the text for both stores' forms. The README's permissions list is up to date (`scripting`, site access).
+- `npx web-ext lint`: 0 errors, 0 warnings.
+- **Tests:** touchscreen checks on a phone-sized page in Chrome and Firefox (121 in Chrome, 101 in Firefox).
+
 ## 1.5.0
 
 Fixes everything found in an audit of 1.4.0, and the box not showing up in Opera GX and Firefox / Zen.

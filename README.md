@@ -1,10 +1,14 @@
-# AI Studio Lag Fix
+# Lag Fix for Google AI Studio™
 
-A browser extension that removes the typing lag in long [Google AI Studio](https://aistudio.google.com) chats.
+<img src="extension/icons/icon.svg" width="96" align="right" alt="">
+
+A browser extension that removes the typing lag in long [Google AI Studio](https://aistudio.google.com) chats. (Repository: `aistudio-lag-fix`.)
 
 When a chat gets long (often 100k+ tokens), every keystroke in AI Studio's prompt box can take hundreds of milliseconds. This extension gives you a **fast compose box** that sits exactly over AI Studio's text area, looks the same, and stays instant however long the chat is. AI Studio's own toolbar (attach, Tools, mic, Run…) keeps working as usual.
 
-Works in **Chrome, Edge, Brave, Opera / Opera GX** and other Chromium browsers, and in **Firefox, Zen** and other Firefox-based browsers.
+Works in **Chrome, Edge, Brave, Opera / Opera GX** and other Chromium browsers, in **Firefox, Zen** and other Firefox-based browsers, and in **Firefox for Android**.
+
+*Google AI Studio is a trademark of Google LLC. This extension is not made by, affiliated with or endorsed by Google.*
 
 ---
 
@@ -38,6 +42,12 @@ Community reports on the same problem: [2M DOM nodes](https://discuss.ai.google.
 AI Studio tabs that are already open start using it at once, with no refresh, also after you update or reload the extension. Text typed in the fast box carries over.
 
 **Opera / Opera GX:** AI Studio is on google.com, and Opera keeps extensions away from Google search sites unless you allow it. If the ✎ button never appears, open `opera://extensions`, click **Details** on AI Studio Lag Fix, and turn on **Allow access to search page results**.
+
+### Firefox for Android
+
+Install it from addons.mozilla.org once it's listed there (Firefox for Android only installs add-ons from there). To try a build before that, on a phone connected over USB with USB debugging on: `npx web-ext run --target=firefox-android --source-dir dist/firefox` (see [Mozilla's guide](https://extensionworkshop.com/documentation/develop/developing-extensions-for-firefox-for-android/)).
+
+On a touchscreen, tapping AI Studio's prompt box opens the fast box, ⋯ is always shown, and the ✎ button toggles the box (there's no `Alt+Q`). Settings are kept on the phone: Firefox for Android doesn't sync extension settings.
 
 ### Firefox, Zen, LibreWolf
 
@@ -93,14 +103,17 @@ Also:
 
 ## Privacy
 
+Full policy: [PRIVACY.md](PRIVACY.md).
+
 - **Nothing leaves your browser.** The extension makes no network requests, has no analytics and collects no data.
 - **What it stores:** settings in `chrome.storage.sync`, and unsent drafts in `chrome.storage.local`, keyed by chat URL. Only the 100 most recent drafts are kept, for up to 60 days.
 - **Where it runs:** only on `https://aistudio.google.com/*`, and the fast box only on chat pages (`/prompts/…`).
 - **One small script runs in the page's own world** ([`extension/page.js`](extension/page.js)), so it can see when something scrolls to a hidden turn. It reads nothing else and sends nothing anywhere.
 - **Permissions:**
   - `storage`, for settings and drafts.
+  - `scripting`, to start the extension in AI Studio tabs already open when it's installed or updated.
   - `declarativeNetRequest`, only for the optional token-count blocking.
-  - No host permissions: the content script is declared for AI Studio only, and blocking needs none.
+  - Access to `https://aistudio.google.com/*` only.
   - No `tabs` permission. The background script reads only tab ids, to tell whether the tab that left a new-chat draft is still open.
 
 ## Limitations
@@ -166,6 +179,7 @@ Requires Node 22.2+.
 ```sh
 npm install          # dev dependency: Puppeteer (for tests only)
 npm run build        # → dist/chrome, dist/firefox, and the .zip / .xpi packages
+npm run icons        # after changing extension/icons/icon.svg: the PNGs, and the store images in store/
 npm test             # build + end-to-end tests in Chrome
 npm run test:firefox # end-to-end tests in Firefox
 npm run bench        # streaming benchmark in Chrome (bench:firefox for Firefox); see Streaming
@@ -190,7 +204,7 @@ scripts/build.mjs   dependency-free build: copies, adjusts the manifest per brow
 test/               end-to-end tests, the streaming benchmark, and the mock page
 ```
 
-**Publishing to the Firefox add-ons site:** change `browser_specific_settings.gecko.id` in `manifest.json` to an ID you own, such as `aistudio-lag-fix@your-domain`, before submitting.
+**Publishing:** see [store/README.md](store/README.md): the steps, and text ready to paste into the Chrome Web Store and addons.mozilla.org forms. The Firefox ID (`browser_specific_settings.gecko.id`) is `aistudio-lag-fix@tomwick69`; it must never change once published.
 
 ### How the code stays fast
 

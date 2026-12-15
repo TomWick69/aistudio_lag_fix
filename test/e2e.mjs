@@ -361,6 +361,38 @@ async function hiddenTurnsSuite(page, ext) {
   }
 }
 
+// ---------------------------------------------------------------- touchscreens (Firefox for Android, tablets)
+// A phone-sized page driven by touch: tapping AI Studio's box opens the fast box with
+// the keyboard's focus in it, ⋯ shows without hover, and tapping Run sends.
+async function touchSuite(mockTab) {
+  const page = await mockTab();
+  await page.setViewport({ width: 412, height: 860, isMobile: true, hasTouch: true }).catch(() => page.setViewport({ width: 412, height: 860 }));
+  await page.bringToFront();
+  await open(page, 'phone');
+  const ta = await page.$eval('ms-prompt-input-wrapper textarea', (e) => { const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await page.touchscreen.tap(ta.x, ta.y);
+  await sleep(400);
+  const st = await page.evaluate(() => {
+    const f = document.querySelector('#asf-frame');
+    return { open: !!document.querySelector('#asf-root:not([hidden])'), frameFocused: document.activeElement === f, editorFocused: !!f && f.contentDocument.activeElement === f.contentDocument.querySelector('textarea'),
+      nativeFocused: document.activeElement === document.querySelector('ms-prompt-input-wrapper textarea'),
+      noHover: matchMedia('(hover: none)').matches, coarse: matchMedia('(pointer: coarse)').matches,
+      more: (() => { const m = document.querySelector('#asf-root .asf-more'); const r = m.getBoundingClientRect(); return { opacity: getComputedStyle(m).opacity, w: r.width, h: r.height }; })() };
+  });
+  check('touchscreen: tapping AI Studio\'s box opens the fast box, with the focus (and keyboard) in it', st.open && st.frameFocused && st.editorFocused && !st.nativeFocused, JSON.stringify(st));
+  if (st.noHover) check('touchscreen: ⋯ shows without hover, big enough to tap', st.more.opacity === '1' && st.more.w >= 36 && st.more.h >= 32, JSON.stringify(st.more));
+  else console.log(`NOTE  touchscreen: this browser's emulation doesn't report (hover: none); ⋯ check skipped`);
+  await page.keyboard.type('from a phone');
+  await sleep(200);
+  const typed = { fast: await fast(page), native: await native(page) };
+  const run = await page.evaluate(() => { const r = document.querySelector('ms-run-button button').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await page.touchscreen.tap(run.x, run.y);
+  await sleep(900);
+  const sent = (await stats(page)).sent;
+  check('touchscreen: typing goes to the fast box, and tapping Run sends it', typed.fast === 'from a phone' && typed.native === '' && sent[0] === 'from a phone' && (await fast(page)) === '', JSON.stringify({ typed, sent }));
+  await page.close();
+}
+
 // ---------------------------------------------------------------- Firefox: off-screen turns frozen
 // Firefox restyles off-screen content-visibility: auto turns anyway, so there turns far
 // off-screen keep their height and have their contents taken out. Chrome doesn't need it.
@@ -1381,6 +1413,8 @@ try {
   check('library page: no rows taken for chat turns, no ✎, no Alt+Q box', lib.marked === 0 && !lib.launcher && !libBox, JSON.stringify({ ...lib, libBox }));
 
   await freezeSuite(page);
+  await touchSuite(mockTab);
+  await page.bringToFront();
   if (BROWSER === 'firefox') await fixesSuite(page, null, mockTab); // before the copy that hides older turns
   } // !ONLY
   if (ONLY && BROWSER === 'firefox') await fixesSuite(page, null, mockTab);

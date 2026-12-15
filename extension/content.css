@@ -224,6 +224,26 @@ ms-chat-turn[data-asf-jump],
   background: var(--asf-hover, rgba(255, 255, 255, 0.08));
 }
 
+/* Touchscreens (Firefox for Android, tablets): nothing hovers, so ⋯ and the resize
+   handle always show, and ⋯ is big enough to tap. */
+@media (hover: none) {
+  #asf-root .asf-more {
+    opacity: 1;
+  }
+  #asf-root .asf-grip::after {
+    opacity: 0.25;
+  }
+}
+@media (pointer: coarse) {
+  #asf-root .asf-more {
+    top: 2px;
+    right: 2px;
+    width: 36px;
+    height: 32px;
+    font-size: 18px;
+  }
+}
+
 /* Fallback send button: only when AI Studio's Run button can't be found */
 #asf-root .asf-send {
   position: absolute;
@@ -368,4 +388,12 @@ ms-chat-turn[data-asf-jump],
 #asf-launch:hover,
 #asf-pill:hover {
   opacity: 1;
+}
+
+/* Touchscreens: menu items big enough to tap. */
+@media (pointer: coarse) {
+  #asf-menu .asf-item {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
 }
