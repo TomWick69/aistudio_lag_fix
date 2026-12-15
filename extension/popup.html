@@ -29,14 +29,24 @@
   #resetSize { font:inherit; font-size:12px; color:inherit; background:transparent; border:1px solid var(--line); border-radius:6px; padding:3px 10px; cursor:pointer; margin-top:4px; }
   #resetSize:hover { border-color:var(--accent); }
   kbd { font:11px ui-monospace,Consolas,monospace; border:1px solid var(--line); border-radius:4px; padding:0 4px; }
+  .warn-box { border:1px solid #d93025; border-radius:8px; padding:10px; margin-bottom:10px; }
+  .action { font:inherit; color:var(--accent); background:transparent; border:1px solid var(--accent); border-radius:6px; padding:4px 10px; cursor:pointer; margin-top:6px; }
+  .action:hover { background:color-mix(in srgb, var(--accent) 12%, transparent); }
 </style>
 </head>
 <body>
   <h1><img src="icons/icon-32.png" alt="">AI Studio Lag Fix<span id="version"></span></h1>
 
+  <section id="access" class="warn-box" hidden>
+    <b>The extension can't run on AI Studio yet.</b>
+    <div class="hint">Your browser hasn't given it access to aistudio.google.com, so the fast box and ✎ won't appear.</div>
+    <button type="button" id="allow" class="action">Allow on aistudio.google.com</button>
+    <div class="hint" id="allowMsg" hidden></div>
+  </section>
+
   <section>
     <label class="row"><input type="checkbox" id="composer">
-      <span><b>Fast compose box</b><br><span class="hint">Lag-free typing over AI Studio's text area. Send with AI Studio's Run button or <kbd>Ctrl</kbd>+<kbd>Enter</kbd>. Toggle with <kbd>Alt</kbd>+<kbd>Q</kbd> or the ✎ button.</span></span></label>
+      <span><b>Fast compose box</b><br><span class="hint">Lag-free typing over AI Studio's text area. Send with AI Studio's Run button or <span class="keys" data-keys="send"><kbd>Ctrl</kbd>+<kbd>Enter</kbd></span>. Toggle with <span class="keys" data-keys="toggle"><kbd>Alt</kbd>+<kbd>Q</kbd></span> or the ✎ button.</span></span></label>
     <div class="sub" data-parent="composer">
       <span>Open it when I click AI Studio's box:</span>
       <select id="redirect">
@@ -71,13 +81,15 @@
 
   <section>
     <label class="row"><input type="checkbox" id="blockCount">
-      <span><b>Block live token counting</b><br><span class="hint">Stops the CountTokens requests that re-send the whole chat while you type in AI Studio's own box. The token counter will go stale. Rarely needed with the fast box.</span></span></label>
+      <span><b>Block live token counting</b><br><span class="hint">Stops the CountTokens requests that re-send the whole chat while you type in AI Studio's own box. The token counter will go stale, including the count for files you attach. Rarely needed with the fast box.</span></span></label>
     <div class="sub hint warn" id="blockErr" hidden></div>
   </section>
 
   <section>
     <b>This tab</b>
     <pre id="diag">…</pre>
+    <button type="button" id="startHere" class="action" hidden>Start it in this tab</button>
+    <div class="hint" id="startMsg" hidden></div>
   </section>
 
   <script src="popup.js"></script>

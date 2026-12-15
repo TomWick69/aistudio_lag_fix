@@ -99,7 +99,24 @@ function zip(entries) {
   return Buffer.concat([...local, centralBuf, end]);
 }
 
-fs.rmSync(DIST, { recursive: true, force: true });
+// Empty dist/ for a fresh build, but keep each unpacked folder itself and its
+// _metadata: a browser that has dist/chrome loaded ("Load unpacked") holds files
+// in _metadata open, and on Windows deleting them fails (EBUSY/EPERM). The
+// browser also loses track of an unpacked extension whose folder is deleted.
+function clean(dir) {
+  if (!fs.existsSync(dir)) return;
+  for (const d of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (d.name === '_metadata') continue;
+    const full = path.join(dir, d.name);
+    if (d.isDirectory() && (d.name === 'chrome' || d.name === 'firefox') && dir === DIST) { clean(full); continue; }
+    try {
+      fs.rmSync(full, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch (err) {
+      console.warn(`Couldn't remove ${path.relative(ROOT, full)} (${err.code}); it's in use. Close the browser that has it open if the build fails.`);
+    }
+  }
+}
+clean(DIST);
 const files = listFiles(SRC);
 
 for (const [target, transform] of Object.entries(targets)) {

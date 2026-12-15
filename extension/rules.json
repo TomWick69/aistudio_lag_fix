@@ -4,8 +4,10 @@
     "priority": 1,
     "action": { "type": "block" },
     "condition": {
-      "urlFilter": "CountTokens",
+      "urlFilter": "/CountTokens",
+      "isUrlFilterCaseSensitive": true,
       "initiatorDomains": ["aistudio.google.com"],
+      "requestDomains": ["google.com", "googleapis.com"],
       "resourceTypes": ["xmlhttprequest", "other"]
     }
   }

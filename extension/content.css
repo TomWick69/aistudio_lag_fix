@@ -20,6 +20,24 @@ html:not([data-asf-cv-off]) [data-asf-turn] {
   contain-intrinsic-size: auto 400px;
 }
 
+/* Firefox only: turns well off-screen are frozen (content.js sets data-asf-off and
+   --asf-h, their measured height). Firefox restyles off-screen content-visibility:
+   auto turns all the same; contents that are display: none it doesn't style at all.
+   The turn keeps its height, so the scrollbar and scroll position don't move. Off
+   while find in page may be open, so find can search every turn. */
+html:not([data-asf-cv-off]):not([data-asf-find]) ms-chat-turn[data-asf-off]:not([data-asf-old]),
+html:not([data-asf-cv-off]):not([data-asf-find]) [data-asf-turn][data-asf-off]:not([data-asf-old]) {
+  display: block !important;
+  box-sizing: border-box !important;
+  height: var(--asf-h) !important;
+  min-height: 0 !important;
+  max-height: none !important;
+}
+html:not([data-asf-cv-off]):not([data-asf-find]) ms-chat-turn[data-asf-off] > *,
+html:not([data-asf-cv-off]):not([data-asf-find]) [data-asf-turn][data-asf-off] > * {
+  display: none !important;
+}
+
 /* Optional: take older turns out of rendering and out of the page's layout
    entirely. With display: none, the browser has nothing to do for them, however
    long the chat. No IntersectionObserver sees them, so AI Studio won't render them

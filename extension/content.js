@@ -25,14 +25,45 @@
  */
 (() => {
   'use strict';
-  if (window.__asfLoaded) return;
-  window.__asfLoaded = true;
+  // Is this extension (this copy's version of it) still installed and enabled?
+  const alive = () => { try { return !!(chrome.runtime && chrome.runtime.id); } catch (_) { return false; } };
+  // One copy per page. background.js also injects this script into AI Studio tabs
+  // that were already open when the extension was installed, updated or reloaded,
+  // so the box works there without a page refresh. If a live copy already runs
+  // here, this one stops. A copy from an earlier version (in Chrome, it shares this
+  // world) can no longer use the extension's APIs: it is replaced.
+  const prev = window.__asfLoaded;
+  if (prev && typeof prev === 'object' && typeof prev.alive === 'function' && (() => { try { return prev.alive(); } catch (_) { return false; } })()) return;
+
+  // Each copy has a generation id, kept on <html>. An earlier copy that is still
+  // running sees a newer id and steps aside (see handOver) without undoing what the
+  // new copy sets up, and passes on its unsent text.
+  const GEN = Math.random().toString(36).slice(2, 10);
+  const html0 = document.documentElement;
+  html0.setAttribute('data-asf-gen', GEN);
+  window.__asfLoaded = { gen: GEN, alive };
+  try { document.dispatchEvent(new Event('asf-takeover')); } catch (_) { /* no document yet */ }
+  // Text the earlier copy had in its box, for its chat: { path, key, text }.
+  let carried = null;
+  try { carried = JSON.parse(html0.getAttribute('data-asf-carry') || 'null'); } catch (_) { carried = null; }
+  html0.removeAttribute('data-asf-carry');
+  const startedAt = performance.now();
 
   // UI left behind by an earlier copy of this script (Firefox re-injects content
   // scripts when the extension updates, but the old copy's DOM nodes stay).
   for (const id of ['asf-root', 'asf-menu', 'asf-toast', 'asf-catch', 'asf-launch', 'asf-pill', 'asf-chiptab']) {
     const stale = document.getElementById(id);
     if (stale) stale.remove();
+  }
+  // AI Studio's box as an earlier copy left it: placeholder hidden, or grown (see growNative).
+  for (const n of document.querySelectorAll('[data-asf-covered]')) n.removeAttribute('data-asf-covered');
+  for (const n of document.querySelectorAll('[data-asf-grown]')) restoreGrown(n);
+  function restoreGrown(n) {
+    let g = null;
+    try { g = JSON.parse(n.getAttribute('data-asf-grown') || 'null'); } catch (_) { g = null; }
+    n.removeAttribute('data-asf-grown');
+    if (g && g.prev) n.style.setProperty('min-height', g.prev, g.prio || '');
+    else n.style.removeProperty('min-height');
   }
 
   // Every listener on window/document goes through on(), so teardown() can remove them all.
@@ -67,6 +98,12 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const join = (a, b) => (a && b ? a.replace(/\s*$/, '') + '\n' + b : a || b); // two texts, one per line
   const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+  // Chrome also has a `browser` object now, so it can't tell them apart: the extension's URL can.
+  const IS_FIREFOX = !!safe(() => chrome.runtime.getURL('').startsWith('moz-extension:'));
+  // Shortcut names as this computer's keyboard has them. On a Mac, Option+Q types "œ",
+  // so the toggle is Ctrl+Option+Q there.
+  const SEND_KEYS = IS_MAC ? 'Cmd+Enter' : 'Ctrl+Enter';
+  const TOGGLE_KEYS = IS_MAC ? 'Ctrl+Option+Q' : 'Alt+Q';
 
   // Debug logging: run `localStorage.asfDebug = 1` in the tab's console, then reload.
   const DEBUG = safe(() => localStorage.getItem('asfDebug') === '1');
@@ -95,11 +132,24 @@
   const isChatPath = (path) => /^\/(app\/)?prompts\//.test(path);
   const onChatPage = () => isChatPath(location.pathname);
 
-  function applySettings() {
+  // The page-wide switches on <html>. Also re-applied by the upkeep, in case an
+  // earlier copy of this script took them away as it stopped.
+  function syncHtmlAttrs() {
     const html = document.documentElement;
-    html.toggleAttribute('data-asf-cv-off', !S.skipOffscreen);
-    html.toggleAttribute('data-asf-hide', !!S.hideOld && !showAllOnce);
+    if (html.hasAttribute('data-asf-cv-off') !== !S.skipOffscreen) html.toggleAttribute('data-asf-cv-off', !S.skipOffscreen);
+    const hide = !!S.hideOld && !showAllOnce;
+    if (html.hasAttribute('data-asf-hide') !== hide) html.toggleAttribute('data-asf-hide', hide);
+    const freeze = IS_FIREFOX && !!S.skipOffscreen; // page.js checks it before looking for a frozen turn
+    if (html.hasAttribute('data-asf-freeze') !== freeze) html.toggleAttribute('data-asf-freeze', freeze);
+    if (html.getAttribute('data-asf-gen') !== GEN && isCurrent()) html.setAttribute('data-asf-gen', GEN);
+  }
+  // False once a newer copy of this script has taken over the page.
+  function isCurrent() { const g = document.documentElement.getAttribute('data-asf-gen'); return !g || g === GEN; }
+
+  function applySettings() {
+    syncHtmlAttrs();
     markTurns(true);
+    syncFreeze();
     if (S.composer && onChatPage()) ensureLauncher();
     if (launcher) launcher.hidden = !S.composer || !onChatPage();
     if (!S.composer) closePanel();
@@ -137,11 +187,13 @@
   const SYSTEM_INSTRUCTIONS = 'ms-system-instructions, ms-system-instructions-panel, [class*="system-instruction"]';
   const SYSTEM_WORDS = /system|sistema|système|systeem|systém|システム|系统|系統|시스템/;
   const OWN_UI = '#asf-root, #asf-menu, #asf-toast, #asf-catch, #asf-launch, #asf-pill, #asf-chiptab';
+  // Panels and dialogs hold other text boxes (tool schemas, titles, settings), never the prompt.
+  const NOT_PROMPT_AREA = '[role="dialog"], [role="alertdialog"], mat-dialog-container, mat-drawer, mat-sidenav, .cdk-overlay-container';
 
   function isCandidate(el) {
     if (!el || el.closest(OWN_UI) || el.closest(TURN_SEL)) return false; // ours, or editing an old message
     const label = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('placeholder') || '')).toLowerCase();
-    if (SYSTEM_WORDS.test(label) || el.closest(SYSTEM_INSTRUCTIONS)) return false;
+    if (SYSTEM_WORDS.test(label) || el.closest(SYSTEM_INSTRUCTIONS) || el.closest(NOT_PROMPT_AREA)) return false;
     const r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   }
@@ -172,13 +224,29 @@
   }
 
   const PROMPT_ANY = PROMPT_SPECIFIC.concat(PROMPT_GENERIC).join(', ');
+  const PROMPT_SPECIFIC_SEL = PROMPT_SPECIFIC.join(', ');
+  const PROMPT_GENERIC_SEL = PROMPT_GENERIC.join(', ');
+  const hasSize = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   let promptCache = null, promptMissAt = -Infinity;
   function getPrompt(fresh) {
-    if (!fresh && promptCache && promptCache.isConnected) return promptCache;
+    // A box AI Studio hid without removing it is no longer the prompt.
+    if (!fresh && promptCache && promptCache.isConnected && hasSize(promptCache)) return promptCache;
     if (!fresh && !promptCache && performance.now() - promptMissAt < 2000) return null; // don't rescan on every key
     promptCache = findPrompt();
     if (!promptCache) promptMissAt = performance.now();
     return promptCache;
+  }
+
+  // Can `t`, a text box you clicked, be the prompt box you mean? A box matching a
+  // specific prompt selector can (in compare mode there are two). A generic one
+  // (ms-autosize-textarea is also used for system instructions, tool schemas and
+  // titles) only if the page has no specific one, and it's the lowest on the page.
+  function canChoose(t) {
+    if (!isCandidate(t)) return false;
+    if (t.matches(PROMPT_SPECIFIC_SEL)) return true;
+    if (!t.matches(PROMPT_GENERIC_SEL)) return false;
+    for (const el of document.querySelectorAll(PROMPT_SPECIFIC_SEL)) if (isCandidate(el)) return false;
+    return lowest(document.querySelectorAll(PROMPT_GENERIC_SEL), 0) === t;
   }
 
   // `fresh`: look the prompt up again (for clicks, which are rare). Otherwise the
@@ -186,7 +254,7 @@
   // once, so a box AI Studio just mounted works before the next rescan.
   function isPromptEl(t, fresh) {
     if (!t || t.nodeType !== 1 || !(t.tagName === 'TEXTAREA' || t.isContentEditable)) return false;
-    if (fresh && t.matches(PROMPT_ANY) && isCandidate(t)) { chosenPrompt = promptCache = t; return true; }
+    if (fresh && t.matches(PROMPT_ANY) && canChoose(t)) { chosenPrompt = promptCache = t; return true; }
     const p = getPrompt(fresh);
     if (p && (p === t || p.contains(t))) return true;
     if ((!p || !p.isConnected) && t.matches(PROMPT_ANY) && isCandidate(t)) { promptCache = t; return true; }
@@ -195,30 +263,48 @@
 
   const readNative = (el) => (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' ? el.value : (el.innerText || ''));
 
-  const labelOf = (b) => ((b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '')).trim().toLowerCase().replace(/\s+/g, ' ');
+  // The button's label: aria-label, text, and the names of its icons (Material icon
+  // names are English whatever the UI language: "stop", "send", "keyboard_return"…).
+  const ICON_ATTRS = ['fonticon', 'data-mat-icon-name', 'svgicon', 'data-icon'];
+  function labelOf(b) {
+    let s = (b.getAttribute('aria-label') || '') + ' ' + (b.textContent || '');
+    for (const a of ICON_ATTRS) if (b.hasAttribute(a)) s += ' ' + b.getAttribute(a);
+    for (const i of b.querySelectorAll('[fonticon], [data-mat-icon-name], [svgicon], [data-icon]')) {
+      for (const a of ICON_ATTRS) if (i.hasAttribute(a)) s += ' ' + i.getAttribute(a);
+    }
+    return s.trim().toLowerCase().replace(/\s+/g, ' ');
+  }
   const isDisabled = (b) => b.disabled || b.getAttribute('aria-disabled') === 'true';
   // "stop_circle" etc.: Material icon names are English whatever the UI language.
   const RUN_WORDS = /\b(run|send|submit)\b/, STOP_WORDS = /\b(stop|cancel)(?:_\w+)?\b/;
+  // Run, in any language: its shortcut hint (Ctrl/Strg/Cmd + ↵) or a send/run icon.
+  // Stop never shows these.
+  const RUN_CUES = /[↵⏎⌘⌃]|\b(ctrl|strg|cmd|command|play_arrow|arrow_upward|arrow_forward|keyboard_return|send)\b/;
   const NOT_RUN = /settings|safety|code|history|tool|feedback|share|dictat|upload|record|voice|\bmic|edit|attach/;
 
   // Run turns into Stop while the model responds. In English the label says so.
-  // In other UI languages, Stop is recognized as a label different from the one
-  // the button had while it was idle (disabled, with AI Studio's box empty).
-  let idleRunLabel = '';
+  // In other UI languages, the button's shortcut hint or icon says it's Run; failing
+  // that, Stop is recognized as a label different from the one the button had while
+  // it was idle (disabled, with AI Studio's box empty). That label is learned again
+  // if the page's language changes.
+  let idleRunLabel = '', idleRunLang = '';
   function noteRunButton(b) {
     if (b && isDisabled(b)) {
       const l = labelOf(b);
-      if (!STOP_WORDS.test(l)) idleRunLabel = l;
+      if (!STOP_WORDS.test(l)) { idleRunLabel = l; idleRunLang = document.documentElement.lang || ''; }
     }
     return b;
   }
 
-  // 'run' | 'stop' | 'unknown' (a non-English label, before Run was ever seen idle)
+  // 'run' | 'stop' | 'unknown' (a non-English label with no cue, before Run was ever seen idle)
   function runState(b) {
     const l = labelOf(b);
     if (STOP_WORDS.test(l)) return 'stop';
     if (RUN_WORDS.test(l) || isDisabled(b)) return 'run';
-    if (idleRunLabel) return l === idleRunLabel ? 'run' : 'stop';
+    if (idleRunLabel && idleRunLang !== (document.documentElement.lang || '')) idleRunLabel = ''; // the UI language changed
+    if (idleRunLabel && l === idleRunLabel) return 'run';
+    if (RUN_CUES.test(l)) return 'run';
+    if (idleRunLabel) return 'stop';
     return 'unknown';
   }
   const isBusy = (b) => !!b && runState(b) === 'stop';
@@ -237,15 +323,17 @@
     return byLabel;
   }
 
-  function findRunButton(prompt) {
+  // `readOnly`: don't learn Run's idle label from it (for the popup's diagnostics).
+  function findRunButton(prompt, readOnly) {
+    const note = readOnly ? (b) => b : noteRunButton;
     // Search outward from the prompt box first, to get *its* Run button.
     let scope = prompt && prompt.parentElement;
     for (let i = 0; i < 7 && scope && scope !== document.body; i++, scope = scope.parentElement) {
       const b = pickRunOrStop(scope.querySelectorAll('button, [role="button"]'));
-      if (b) return noteRunButton(b);
+      if (b) return note(b);
     }
     if (prompt && !prompt.isConnected) return null; // a box that's gone has no Run button; never use another chat's
-    return noteRunButton(pickRunOrStop(document.querySelectorAll(RUN_SELECTORS)));
+    return note(pickRunOrStop(document.querySelectorAll(RUN_SELECTORS)));
   }
 
   // ---------------------------------------------------------------------------
@@ -285,7 +373,7 @@
 
   // A number, a percentage of `pct`, or "none".
   const num = (s, pct) => (s == null || s === 'none' ? 0 : s.endsWith('%') ? parseFloat(s) / 100 * pct : parseFloat(s));
-  const hue = (s) => (s === 'none' ? 0 : parseFloat(s) * (s.endsWith('turn') ? 360 : s.endsWith('rad') ? 180 / Math.PI : s.endsWith('grad') ? 0.9 : 1)) * Math.PI / 180;
+  const hue = (s) => (s == null || s === 'none' ? 0 : parseFloat(s) * (s.endsWith('turn') ? 360 : s.endsWith('rad') ? 180 / Math.PI : s.endsWith('grad') ? 0.9 : 1)) * Math.PI / 180;
 
   function parseColor(c) {
     const m = /^([a-z-]+)\((.*)\)$/i.exec(c.trim());
@@ -426,11 +514,14 @@
     for (const f of [0.5, 0.25, 0.75, 0.9]) {
       const y = bottom * f;
       if (y < 1) continue;
+      // The topmost elements at that point. A floating banner or tooltip on top isn't
+      // the chat: look under it, a few layers deep.
+      let tried = 0;
       for (const hit of document.elementsFromPoint(x, y)) {
         if (hit.closest(OWN_UI)) continue;
         const found = outermostRepeat(hit, p);
         if (found && (!best || found.count > best.count)) best = found;
-        break;
+        if (found || ++tried >= 4) break;
       }
     }
     return best;
@@ -474,18 +565,47 @@
     return S.redirect === 'long' && isLongChat();
   }
 
-  // Alt+Q, but not AltGr+Q (that types "@" on German and other layouts), and not
-  // Option+Q on a Mac (that types "œ"). Matched by the character, so it's the key
-  // labeled Q on AZERTY too; layouts without Latin letters fall back to the key position.
+  // Alt+Q, but not AltGr+Q (that types "@" on German and other layouts). Matched by
+  // the character, so it's the key labeled Q on AZERTY too; layouts without Latin
+  // letters fall back to the key position. On a Mac, Option+Q types "œ", so there
+  // it's Ctrl+Option+Q (matched by the key's position).
   function isAltQ(e) {
-    if (!e.altKey || e.ctrlKey || e.metaKey || (e.getModifierState && e.getModifierState('AltGraph'))) return false;
+    if (!e.altKey || e.metaKey) return false;
+    if (IS_MAC) return e.ctrlKey && (e.code === 'KeyQ' || /^q$/i.test(e.key || ''));
+    if (e.ctrlKey || (e.getModifierState && e.getModifierState('AltGraph'))) return false;
     const k = e.key || '';
     if (k === 'q' || k === 'Q') return true;
     return e.code === 'KeyQ' && [...k].length === 1 && /[^\u0000-\u024f]/.test(k); // a non-Latin letter
   }
 
   let writing = false;      // true while we write into AI Studio's box ourselves
-  let lastTabAt = -Infinity;
+  let lastTabAt = -Infinity, lastTouchAt = -Infinity;
+  on(window, 'pointerdown', (e) => { if (e.pointerType === 'touch' || e.pointerType === 'pen') lastTouchAt = performance.now(); }, { capture: true, passive: true });
+
+  // An IME composition or a dead key in AI Studio's box: moving focus in the middle
+  // of it would lose the character. Let it finish there, then move it to the fast box.
+  let composeWait = null;
+  function afterComposition(t) {
+    if (composeWait) return;
+    const done = (e) => {
+      if (e && e.type === 'input' && e.isComposing) return; // still composing
+      t.removeEventListener('compositionend', done, true);
+      t.removeEventListener('input', done, true);
+      t.removeEventListener('blur', cancel, true);
+      composeWait = null;
+      setTimeout(() => { if (isPromptEl(t) && shouldRedirect()) openPanel({ importNative: true }); }, 0);
+    };
+    const cancel = () => {
+      t.removeEventListener('compositionend', done, true);
+      t.removeEventListener('input', done, true);
+      t.removeEventListener('blur', cancel, true);
+      composeWait = null;
+    };
+    composeWait = t;
+    t.addEventListener('compositionend', done, true);
+    t.addEventListener('input', done, true);
+    t.addEventListener('blur', cancel, true);
+  }
 
   // These listen on window in the capture phase, so they run before any listener AI Studio adds.
   on(window, 'mousedown', (e) => {
@@ -514,19 +634,20 @@
     // Typing in AI Studio's box (e.g. after it auto-focused itself) goes to the fast box.
     if (writing || !e.isTrusted) return;
     const k = e.key || ''; // Chrome's autofill sends keydowns without a key
-    // An IME or a dead key: move focus to the fast box now, and let the composition happen there.
+    // An IME or a dead key: the character is made in AI Studio's box, then moved over.
     const ime = e.isComposing || k === 'Process' || k === 'Dead';
     const altGr = !!(e.getModifierState && e.getModifierState('AltGraph'));
     if (!ime && (e.metaKey || (!altGr && (e.ctrlKey || e.altKey)) || [...k].length !== 1)) return;
     if (!isPromptEl(e.target) || !shouldRedirect()) return;
-    if (ime) { openPanel({ importNative: true }); return; }
+    if (ime) { afterComposition(e.target); return; }
     e.preventDefault();
     e.stopImmediatePropagation();
     openPanel({ importNative: true, text: k });
   }, { capture: true });
 
-  on(window, 'focusin', (e) => { // Tab-ing into AI Studio's box
-    if (writing || performance.now() - lastTabAt > 300) return;
+  on(window, 'focusin', (e) => { // Tab-ing (or tapping, on a touchscreen) into AI Studio's box
+    const now = performance.now();
+    if (writing || (now - lastTabAt > 300 && now - lastTouchAt > 800)) return;
     if (!isPromptEl(e.target, true) || !shouldRedirect()) return;
     e.target.blur();
     openPanel({ importNative: true });
@@ -586,8 +707,20 @@
     frame = el('iframe', { id: 'asf-frame', title: 'Fast compose editor' });
     moreBtn = button('⋯', 'Fast compose options', toggleMenu, 'asf-more');
     moreBtn.setAttribute('aria-haspopup', 'menu');
-    sendBtn = button('↑', 'Send (Ctrl+Enter)', send, 'asf-send'); // shown only if AI Studio's Run isn't found
+    sendBtn = button('↑', `Send (${SEND_KEYS})`, send, 'asf-send'); // shown only if AI Studio's Run isn't found
     root.append(frame, grip, moreBtn, sendBtn);
+    // Tab order: the editor, ⋯, ↑ (when shown), then AI Studio's toolbar.
+    root.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab' || e.ctrlKey || e.altKey || e.metaKey) return;
+      const controls = ownControls();
+      const i = controls.indexOf(e.target);
+      if (i < 0) return;
+      e.preventDefault();
+      const next = i + (e.shiftKey ? -1 : 1);
+      if (next < 0) focusEditor();
+      else if (next < controls.length) controls[next].focus();
+      else if (!focusBeside(1)) focusEditor();
+    });
     isolateEvents(root);
     document.body.appendChild(root);
     // Firefox may replace the iframe's initial about:blank document on load. If so, rebuild the editor.
@@ -603,6 +736,8 @@
   }
 
   const frameReady = () => !!ta && !!frame && ta.ownerDocument === frame.contentDocument && ta.isConnected;
+  // The box's own buttons, in Tab order: ⋯, and ↑ while it's shown.
+  const ownControls = () => [moreBtn, sendBtn].filter((b) => b && b.isConnected && b.getClientRects().length > 0);
 
   function focusEditor() {
     frame.contentWindow.focus();
@@ -613,6 +748,7 @@
 
   function initFrame() {
     const carry = ta ? ta.value : '';
+    const sel = ta && carry ? [ta.selectionStart, ta.selectionEnd, ta.selectionDirection] : null;
     const d = frame.contentDocument;
     if (!d.documentElement) d.appendChild(d.createElement('html'));
     const body = d.body || d.documentElement.appendChild(d.createElement('body'));
@@ -639,10 +775,19 @@
     d.addEventListener('dragenter', onFrameDrag);
     d.addEventListener('dragover', onFrameDrag);
     d.addEventListener('drop', onFrameDrop);
-    if (carry) ta.value = carry;
-    else if (pendingDraft != null) ta.value = pendingDraft;
+    // A click in the box ends find mode, as a click in the page does.
+    d.addEventListener('pointerdown', () => setFindable(false), true);
+    // Find bar closed (focus back from the browser's own UI) into the box.
+    if (d.defaultView) d.defaultView.addEventListener('focus', () => setFindable(false));
+    if (carry) {
+      ta.value = carry;
+      if (sel) safe(() => ta.setSelectionRange(sel[0], sel[1], sel[2]));
+    } else if (pendingDraft != null) ta.value = pendingDraft;
     pendingDraft = null;
     placeholderSheet = null;
+    // A new textarea has default padding and styles: the next layout applies them all.
+    forceLayout();
+    if (look) applyLook();
     resetMeasure();
   }
 
@@ -685,7 +830,7 @@
     const bcs = box && box !== p ? getComputedStyle(box) : null;
     const bg = opaqueBg(box || p || document.body);
     const dark = luminance(bg) < 128;
-    const hasBorder = !!bcs && parseFloat(bcs.borderTopWidth) > 0 && bcs.borderTopStyle !== 'none';
+    const hasBorder = !!bcs && parseFloat(bcs.borderTopWidth) > 0 && bcs.borderTopStyle !== 'none' && !isTransparent(bcs.borderTopColor);
     look = {
       p, dark, bg,
       fg: pcs && !isTransparent(pcs.color) ? pcs.color : (dark ? '#e3e3e3' : '#1f1f1f'),
@@ -706,6 +851,10 @@
       padT: pcs ? parseFloat(pcs.paddingTop) || 0 : 10,
       padR: pcs ? parseFloat(pcs.paddingRight) || 0 : 8,
       padB: pcs ? parseFloat(pcs.paddingBottom) || 0 : 4,
+      // min-height applies to the content box unless the box is border-box (see growNative).
+      extraV: pcs && pcs.boxSizing === 'content-box'
+        ? (parseFloat(pcs.paddingTop) || 0) + (parseFloat(pcs.paddingBottom) || 0) + (parseFloat(pcs.borderTopWidth) || 0) + (parseFloat(pcs.borderBottomWidth) || 0)
+        : 0,
       placeholder: placeholderFor(p && p.getAttribute('placeholder')),
     };
     applyLook();
@@ -767,6 +916,20 @@
   let region = null, cardKey = '';
   const rectKey = (r) => `${Math.round(r.left)},${Math.round(r.top)},${Math.round(r.width)},${Math.round(r.height)}`;
   const shown = (e) => (e.checkVisibility ? e.checkVisibility({ visibilityProperty: true }) : true);
+  const shownOpaque = (e) => (e.checkVisibility ? e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : true);
+
+  // Something you can see in the card: text, a control, an image, or a box with a
+  // background or border. An empty spacer or slot (no attachments yet) isn't.
+  const VISUAL_TAGS = /^(IMG|SVG|VIDEO|CANVAS|BUTTON|INPUT|SELECT|TEXTAREA|PICTURE|IFRAME|MAT-ICON|A)$/;
+  function isVisual(e) {
+    if (VISUAL_TAGS.test(e.tagName) || e.getAttribute('role') === 'button') return true;
+    if (e.textContent.trim()) return true;
+    if (e.querySelector('img, svg, video, canvas, button, input, mat-icon, [role="button"]')) return true;
+    const cs = getComputedStyle(e);
+    return !isTransparent(cs.backgroundColor) || cs.backgroundImage !== 'none'
+      || (parseFloat(cs.borderTopWidth) > 0 && cs.borderTopStyle !== 'none' && !isTransparent(cs.borderTopColor))
+      || (parseFloat(cs.borderBottomWidth) > 0 && cs.borderBottomStyle !== 'none' && !isTransparent(cs.borderBottomColor));
+  }
 
   function measure() {
     region = null;
@@ -782,9 +945,11 @@
       for (const e of card.querySelectorAll('*')) {
         if (e === p || e.contains(p) || p.contains(e)) continue;
         const r = e.getBoundingClientRect();
-        if (r.width < 1 || r.height < 1 || !shown(e)) continue;
+        if (r.width < 1 || r.height < 1 || !shownOpaque(e)) continue;
         const besideText = r.bottom > pr.top + 1 && r.top < pr.bottom - 1;
-        if (r.bottom <= pr.top + 1 && r.top >= cr.top - 1) top = Math.max(top, r.bottom);          // chips above the text
+        const above = r.bottom <= pr.top + 1 && r.top >= cr.top - 1;
+        if (above && r.bottom > top && !isVisual(e)) continue;                                      // an empty slot, not a chip
+        if (above) top = Math.max(top, r.bottom);                                                   // chips above the text
         else if (besideText && r.left >= pr.right - 1) right = Math.min(right, r.left);           // buttons to the right
         else if (besideText && r.right <= pr.left + 1) left = Math.max(left, r.right);            // buttons to the left
         else if (r.top >= pr.bottom - 1) below = true;                                             // a toolbar below
@@ -812,6 +977,11 @@
       const r = runBtn.getBoundingClientRect();
       if (r.width) region.run = { left: r.left, top: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
     }
+    // The text area, or Run, pushed out of the card or the window: a card with a
+    // max-height that clips what's inside it, rather than growing (see growNative).
+    const vh = window.innerHeight;
+    region.clipped = (card !== p && pr.bottom > cr.bottom + 1) || cr.bottom > vh + 1
+      || (!!region.run && card.contains(runBtn) && (region.run.bottom > cr.bottom + 1 || region.run.bottom > vh + 1));
   }
 
   let measurePending = false, measureForce = false;
@@ -841,17 +1011,34 @@
   let fullMeasure = true, measuredWidth = -1, measuredNeed = 0;
   function resetMeasure() { fullMeasure = true; } // sticky until the next measurement
 
-  function contentHeight() {
+  // `capH`: the tallest the editor can be. Text taller than that only needs to be
+  // known to be taller.
+  function contentHeight(capH) {
     const width = ta.clientWidth;
     if (!fullMeasure && width === measuredWidth) {
       const sh = ta.scrollHeight; // = max(content height, visible height)
       if (sh > ta.clientHeight) measuredNeed = sh;
       return measuredNeed;
     }
+    // Already at the cap and still overflowing: the box stays at the cap, whatever
+    // the exact height. Collapsing the editor to measure would lay out all of a long
+    // text again on every Backspace.
+    if (capH > 0 && ta.clientHeight >= capH - 1) {
+      const sh = ta.scrollHeight;
+      if (sh > ta.clientHeight + 2) {
+        measuredNeed = sh;
+        measuredWidth = width;
+        fullMeasure = false;
+        return measuredNeed;
+      }
+    }
     const top = ta.scrollTop;
+    // No scrollbar while collapsed: a classic one would narrow the text and make it wrap sooner.
+    ta.style.overflowY = 'hidden';
     ta.style.height = '0px';
     measuredNeed = ta.scrollHeight;
     ta.style.height = '100%';
+    ta.style.overflowY = 'auto';
     ta.scrollTop = top;
     measuredWidth = width;
     fullMeasure = false;
@@ -892,7 +1079,7 @@
     }
     width = Math.round(Math.min(width, vw - 16));
     left = Math.round(clamp(left, 8, Math.max(8, vw - width - 8)));
-    if (S.boxHeight > 0) baseH = S.boxHeight;
+    if (S.boxHeight >= 40) baseH = S.boxHeight; // below 40 (the popup slider's lowest stop is 30): match AI Studio
 
     // Width first: the text's height depends on where it wraps.
     const x = `${left}|${width}`;
@@ -912,7 +1099,7 @@
     const full = !floating && S.boxWidth === 100;
     const frameW = floating ? 2 * (look.borderW || 1) : full ? look.borderW * (R.flushB ? 2 : 1) : 2 * (look.borderW || 1);
     const maxH = Math.max(baseH, vh * S.boxMaxHeight / 100);
-    const need = contentHeight() + frameW;
+    const need = contentHeight(Math.min(maxH, bottomY - 8) - frameW) + frameW;
     // Attachments above the text: AI Studio's card grows instead (see growNative), and
     // until it has, the box keeps the card's height rather than cover them.
     const growing = !floating && growNative(Math.min(need, vh * S.boxMaxHeight / 100));
@@ -967,31 +1154,48 @@
   // Studio a layout only when the box's height changes, never per keystroke.
   // If the card doesn't grow (an unexpected layout), the box covers them after
   // all, and the "Attachments hidden" tab says so.
-  let grown = null, measureSeq = 0;
+  // growStuck: the box (AI Studio's) that didn't grow as expected. Not tried again
+  // until the box changes, the chat changes or the fast box reopens.
+  let grown = null, growStuck = null, measureSeq = 0;
   function growNative(want) {
     const R = region, p = look && look.p;
-    if (!R || R.flushT || S.boxHeight > 0 || !p || !p.isConnected) { unGrow(); return false; }
+    if (!R || R.flushT || S.boxHeight >= 40 || !p || !p.isConnected) { unGrow(); return false; }
     if (grown && grown.p !== p) unGrow();
-    if (grown && grown.stuck) return false;
+    if (growStuck === p) return false;
     if (grown && grown.seq === measureSeq) return true; // waiting for the card to follow
     const have = R.bottom - R.top;
-    if (grown && have < grown.expect - 2) { grown.stuck = true; return false; }
+    // The card didn't grow, or it grew but clips the text area or the toolbar
+    // (a max-height card), or pushed them out of the window: give up and put
+    // AI Studio's box back as it was. The fast box covers the chips instead.
+    if (grown && (have < grown.expect - 2 || R.clipped)) {
+      if (DEBUG) log('AI Studio\'s card did not grow as expected', { have, expect: grown.expect, clipped: R.clipped });
+      unGrow();
+      growStuck = p;
+      scheduleMeasure(true); // the card goes back to its own size
+      return false;
+    }
     const delta = Math.round(want - have);
     if (Math.abs(delta) < 2 || (!grown && delta < 0)) return false;
-    if (!grown) grown = { p, natural: R.promptH, prev: p.style.getPropertyValue('min-height'), prio: p.style.getPropertyPriority('min-height') };
+    if (!grown) {
+      grown = { p, natural: R.promptH, prev: p.style.getPropertyValue('min-height'), prio: p.style.getPropertyPriority('min-height') };
+      // So a later copy of this script can put it back, should this one stop first.
+      p.setAttribute('data-asf-grown', JSON.stringify({ prev: grown.prev, prio: grown.prio }));
+    }
     // Never push the card past the top of the window.
     const target = Math.round(R.promptH + Math.min(delta, Math.max(0, R.cardTop - 8)));
     if (target <= grown.natural + 1) { unGrow(); return false; }
     if (Math.abs(target - R.promptH) < 1) return false;
     grown.seq = measureSeq;
     grown.expect = have + (target - R.promptH);
-    p.style.setProperty('min-height', target + 'px', 'important');
+    // R.promptH is the border box; min-height sets the content box unless the box is border-box.
+    p.style.setProperty('min-height', Math.max(0, target - look.extraV) + 'px', 'important');
     return true;
   }
   function unGrow() {
     if (!grown) return;
     const g = grown;
     grown = null;
+    g.p.removeAttribute('data-asf-grown');
     if (g.prev) g.p.style.setProperty('min-height', g.prev, g.prio);
     else g.p.style.removeProperty('min-height');
   }
@@ -999,9 +1203,9 @@
   function updateChipTab(show) {
     if (!show) { if (chipTab) chipTab.hidden = true; return; }
     if (!chipTab || !chipTab.isConnected) {
-      chipTab = button('Attachments hidden · show', 'Hide the fast box to see the attachments (Alt+Q brings it back)', () => {
+      chipTab = button('Attachments hidden · show', `Hide the fast box to see the attachments (${TOGGLE_KEYS} brings it back)`, () => {
         closePanel();
-        setStatus('Showing AI Studio\'s box. Press Alt+Q or click it to keep typing in the fast box.');
+        setStatus(`Showing AI Studio's box. Press ${TOGGLE_KEYS} or click it to keep typing in the fast box.`);
       });
       chipTab.id = 'asf-chiptab';
       isolateEvents(chipTab);
@@ -1019,22 +1223,38 @@
   // ---------------------------------------------------------------------------
 
   let lastCatch = '';
-  const runIsStop = () => !!runBtn && runBtn.isConnected && isBusy(runBtn);
+  // AI Studio's Run button as it is now. Angular may swap the button for a new one
+  // (Run ⇄ Stop are often separate elements): then the new one is looked up, and
+  // its place measured again.
+  function currentRun() {
+    if (runBtn && runBtn.isConnected) return runBtn;
+    const p = look && look.p;
+    if (!p || !p.isConnected) return null;
+    const b = findRunButton(p);
+    if (b !== runBtn) {
+      runBtn = b;
+      if (DEBUG) log('Run button replaced', b);
+      scheduleMeasure(true);
+    }
+    return runBtn;
+  }
+  const runIsStop = () => { const b = currentRun(); return !!b && isBusy(b); };
   function updateCatcher() {
     const r = region && region.run;
+    const b = currentRun();
     // 1px of slack: the box's edges are rounded to whole pixels, the button's aren't.
     const overlaps = r && cover && r.left < cover.right - 1 && r.right > cover.left + 1 && r.top < cover.bottom - 1 && r.bottom > cover.top + 1;
     // While the model responds the button is Stop: leave it alone so it can be clicked.
-    const show = panelOpen() && !!ta && !!ta.value.trim() && !!r && !!cover && !overlaps && !!runBtn && runBtn.isConnected && !isBusy(runBtn);
+    const show = panelOpen() && !!ta && !!ta.value.trim() && !!r && !!cover && !overlaps && !!b && !isBusy(b);
     if (!show) {
       if (catcher) catcher.hidden = true;
       return;
     }
     if (!catcher) {
-      catcher = el('div', { id: 'asf-catch', title: 'Run (Ctrl+Enter)' });
+      catcher = el('div', { id: 'asf-catch', title: `Run (${SEND_KEYS})` });
       catcher.addEventListener('click', (e) => {
         e.preventDefault();
-        if (runIsStop()) { catcher.hidden = true; runBtn.click(); return; } // you clicked Stop: pass it on
+        if (runIsStop()) { catcher.hidden = true; currentRun().click(); return; } // you clicked Stop: pass it on
         send();
       });
       catcher.addEventListener('pointerenter', () => { if (runIsStop()) catcher.hidden = true; });
@@ -1080,6 +1300,13 @@
   on(window, 'dragenter', (e) => { if (hasFiles(e) && root && root.contains(e.target)) dragThrough(true); }, { capture: true });
   on(window, 'dragover', () => { if (root && root.hasAttribute('data-drag-through')) dragThrough(true); }, { capture: true });
   on(window, 'drop', () => { if (root && root.hasAttribute('data-drag-through')) setTimeout(() => dragThrough(false), 0); }, { capture: true });
+  // A drag cancelled (Esc) or taken out of the window: the box takes the pointer back at once.
+  const dragOver = () => { if (root && root.hasAttribute('data-drag-through')) dragThrough(false); };
+  on(window, 'dragend', dragOver, { capture: true });
+  on(document, 'dragleave', (e) => {
+    const outside = e.clientX <= 0 || e.clientY <= 0 || e.clientX >= window.innerWidth || e.clientY >= window.innerHeight;
+    if (!e.relatedTarget && outside) dragOver();
+  }, { capture: true });
 
   // Events for AI Studio are built in the page's own context. In Firefox, an
   // event built in this isolated world reaches the page with its files missing.
@@ -1131,7 +1358,8 @@
     });
     grip.addEventListener('pointermove', (e) => {
       if (!dragging) return;
-      S.boxHeight = Math.round(clamp(startH + (startY - e.clientY), 30, window.innerHeight * 0.9)); // 30: the popup slider's minimum
+      // 40 to 1200, as the popup's Height slider (whose lowest stop, 30, means "match AI Studio").
+      S.boxHeight = Math.round(clamp(startH + (startY - e.clientY), 40, Math.min(1200, window.innerHeight * 0.9)));
       layout();
     });
     const end = (e) => {
@@ -1245,17 +1473,20 @@
 
   function ensureLauncher() {
     if ((launcher && launcher.isConnected) || !document.body) return;
-    launcher = el('button', { id: 'asf-launch', type: 'button', title: 'Fast compose (Alt+Q)', 'aria-label': 'Open fast compose' }, '✎');
+    launcher = el('button', { id: 'asf-launch', type: 'button', title: `Fast compose (${TOGGLE_KEYS})`, 'aria-label': 'Open fast compose' }, '✎');
     launcher.addEventListener('click', (e) => { e.preventDefault(); togglePanel(); });
     isolateEvents(launcher);
     document.body.appendChild(launcher);
     applyPalette(launcher);
+    launcherSpot = '';
+    if (onChatPage() && S.composer) placeLauncher(); // in its place from the start, not a second later
   }
 
   // ✎ sits at the right edge, above the prompt box. If something clickable is
   // there (AI Studio's chat minimap, a scroll button), it moves: inward, then left
   // of the prompt card, then higher up.
-  const CLICKABLE = 'button, a[href], input, select, textarea, nav, [role="button"], [role="link"], [role="tab"], '
+  // ms-prompt-scrollbar: AI Studio's chat navigation, whose items may be plain elements with click handlers.
+  const CLICKABLE = 'button, a[href], input, select, textarea, nav, ms-prompt-scrollbar, [role="button"], [role="link"], [role="tab"], '
     + '[role="slider"], [role="scrollbar"], [role="navigation"], [role="menuitem"], [tabindex]:not([tabindex="-1"])';
   let launcherSpot = '', tick = 0;
   function launcherSpots() {
@@ -1300,16 +1531,44 @@
     bypass = false;
     const wasHidden = root.hidden;
     root.hidden = false;
+    if (wasHidden) growStuck = null; // AI Studio's card gets another chance to grow
+    // In compare mode, each prompt box keeps its own text.
+    const np = getPrompt();
+    if (np) switchPane(np);
     // Hidden until now, or another prompt box was chosen (compare mode): line up with it.
-    if (wasHidden || !look || look.p !== getPrompt()) { forceLayout(); syncLook(); }
-    const caret = opts.importNative ? absorbNative(true) : -1;
+    if (wasHidden || !look || look.p !== np) { forceLayout(); syncLook(); }
+    const sel = opts.importNative ? absorbNative(true) : null;
     focusEditor();
-    const pos = caret >= 0 ? caret : ta.value.length;
-    ta.setSelectionRange(pos, pos);
-    if (opts.text) ta.setRangeText(opts.text, pos, pos, 'end');
+    const start = sel ? sel.start : ta.value.length, end = sel ? sel.end : start;
+    ta.setSelectionRange(start, end);
+    // A key typed or text pasted over a selection in AI Studio's box replaces it, as it would have there.
+    if (opts.text) ta.setRangeText(opts.text, start, end, 'end');
     resetMeasure();
     layout();
     onInput();
+  }
+
+  // Compare mode: two prompt boxes side by side. The fast box holds the text of the
+  // one it covers; switching to the other keeps each box's text, and its draft, apart.
+  let pane = 0, paneEl = null;
+  const paneText = new Map();
+  function paneOf(p) {
+    const list = Array.from(document.querySelectorAll(PROMPT_SPECIFIC_SEL)).filter((e) => isCandidate(e));
+    if (list.length < 2 || !list.includes(p)) return 0;
+    return list.map((e) => [e, e.getBoundingClientRect().left]).sort((a, b) => a[1] - b[1]).findIndex(([e]) => e === p);
+  }
+  function switchPane(p) {
+    if (p === paneEl) return;
+    const idx = paneOf(p);
+    paneEl = p;
+    if (idx === pane || !ta) { pane = idx; return; }
+    saveDraftNow(); // this box's text, as its draft
+    paneText.set(pane, ta.value);
+    pane = idx;
+    if (paneText.has(idx)) ta.value = paneText.get(idx);
+    else { ta.value = ''; loadDraft(); }
+    resetMeasure();
+    if (DEBUG) log('compare mode: now on prompt box', idx);
   }
 
   // noSave: the caller has already saved (or cleared) the draft.
@@ -1328,6 +1587,8 @@
 
   // Move the text into AI Studio's own box and use that box until the fast box is reopened.
   function useNative() {
+    // Mid-send, AI Studio's box holds the text being sent: adding to it would send both.
+    if (sending) { setStatus('Sending… try again in a moment.'); return; }
     closePanel();
     bypass = true;
     const p = getPrompt(true);
@@ -1354,28 +1615,60 @@
   let nativeSeen = '', nativeSeenAt = 0, lastAbsorbed = '', lastAbsorbAt = -Infinity;
   const STABLE_MS = 900, CONTINUE_MS = 30000;
 
-  // Returns where the caret should go in the fast box, or -1 for "at the end".
+  // Letters and digits only, lowercased: "Hello world," and "hello world" compare equal.
+  const normText = (s) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  // The end of the shortest start of `t` that reads the same as `head` (see normText), or -1.
+  function prefixEnd(t, head) {
+    const want = normText(head);
+    if (!want) return -1;
+    let got = '';
+    for (let i = 0; i < t.length; i++) {
+      got += normText(t[i]);
+      if (got.length >= want.length) return got === want ? i + 1 : -1;
+    }
+    return -1;
+  }
+  const forgetAbsorbed = () => { lastAbsorbed = ''; lastAbsorbAt = -Infinity; };
+
+  // Returns the selection to set in the fast box ({ start, end }), or null for "at the end".
   function absorbNative(immediate) {
-    if (sending || performance.now() - lastWriteAt < 800) return -1;
+    if (sending || (!immediate && performance.now() - lastWriteAt < 800)) return null;
     const p = look && look.p && look.p.isConnected ? look.p : getPrompt();
-    if (!p || !ta) return -1;
+    if (!p || !ta) return null;
     let t = readNative(p);
-    if (!t.trim()) { nativeSeen = ''; return -1; }
-    if (t === lastWritten && performance.now() - lastWriteAt < 15000) return -1; // just sent; AI Studio will clear it
+    if (!t.trim()) { nativeSeen = ''; return null; }
+    if (t === lastWritten && performance.now() - lastWriteAt < 15000) return null; // just sent; AI Studio will clear it
     const now = performance.now();
     if (!immediate) {
-      if (t !== nativeSeen) { nativeSeen = t; nativeSeenAt = now; return -1; } // still changing: wait
-      if (now - nativeSeenAt < STABLE_MS) return -1;
+      if (t !== nativeSeen) { nativeSeen = t; nativeSeenAt = now; return null; } // still changing: wait
+      if (now - nativeSeenAt < STABLE_MS) return null;
+    }
+    // Just after this copy started: the text an earlier copy put back into AI Studio's
+    // box as it stopped, which this copy already has from the draft.
+    if (now - startedAt < 8000 && ta.value && (ta.value === t || ta.value.endsWith(t))) {
+      writeNative(p, '');
+      nativeSeen = '';
+      return null;
     }
     const full = t;
-    let caret = p.tagName === 'TEXTAREA' && document.activeElement === p ? p.selectionStart : t.length;
-    const continuing = now - lastAbsorbAt < CONTINUE_MS;
-    if (continuing && lastAbsorbed && t.startsWith(lastAbsorbed)) { // rewritten from the start: keep only what's new
-      t = t.slice(lastAbsorbed.length);
-      caret = Math.max(0, caret - lastAbsorbed.length);
+    const focused = p.tagName === 'TEXTAREA' && document.activeElement === p;
+    let selStart = focused ? p.selectionStart : t.length, selEnd = focused ? p.selectionEnd : t.length;
+    if (!ta.value) forgetAbsorbed(); // the box was emptied (sent, or cleared): nothing to continue
+    const continuing = !!lastAbsorbed && now - lastAbsorbAt < CONTINUE_MS;
+    let before = ta.value, sep;
+    if (continuing && before.endsWith(lastAbsorbed) && prefixEnd(t, lastAbsorbed) >= 0) {
+      // Dictation rewrote what it gave last time, maybe with new capitals or
+      // punctuation, and went on: that text, still at the end of the box, is replaced.
+      before = before.slice(0, before.length - lastAbsorbed.length);
+      sep = '';
+    } else {
+      const cut = continuing ? prefixEnd(t, lastAbsorbed) : -1;
+      if (cut >= 0) { // rewritten from the start, but the box changed since: keep only what's new
+        t = t.slice(cut);
+        selStart -= cut; selEnd -= cut;
+      }
+      sep = !before || /\s$/.test(before) || /^\s/.test(t) ? '' : continuing ? ' ' : '\n';
     }
-    const before = ta.value;
-    const sep = !before || /\s$/.test(before) || /^\s/.test(t) ? '' : continuing ? ' ' : '\n';
     ta.value = before + sep + t;
     lastAbsorbed = full;
     lastAbsorbAt = now;
@@ -1383,7 +1676,8 @@
     resetMeasure();
     writeNative(p, '');
     onInput();
-    return before.length + sep.length + clamp(caret, 0, t.length);
+    const at = before.length + sep.length;
+    return { start: at + clamp(selStart, 0, t.length), end: at + clamp(selEnd, 0, t.length) };
   }
 
   // Tab and Shift+Tab move on from the box as if AI Studio's own box had focus.
@@ -1430,24 +1724,36 @@
       e.preventDefault();
       closePanel();
     } else if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
-      if (focusBeside(e.shiftKey ? -1 : 1)) e.preventDefault();
+      // Tab: on to the box's own buttons (⋯, ↑), then AI Studio's toolbar. Shift+Tab: back past AI Studio's box.
+      const next = e.shiftKey ? null : ownControls()[0];
+      if (next) { e.preventDefault(); next.focus(); } else if (focusBeside(e.shiftKey ? -1 : 1)) e.preventDefault();
     }
   }
 
-  // Pasted files are forwarded to AI Studio's box. Plain text pastes normally.
+  // Pasted files are forwarded to AI Studio's box, instead of being pasted here
+  // (a browser would paste nothing, or the file's name). Text pastes normally.
+  // Cells copied from a spreadsheet or a table in a document come with a picture
+  // of them too: then the text is what you meant, and the picture is left out.
+  const TABLE_HTML = /<table|<td[\s>]|urn:schemas-microsoft-com|google-sheets-html-origin|data-sheets-/i;
   function onPaste(e) {
-    const files = e.clipboardData ? Array.from(e.clipboardData.files || []) : [];
-    if (files.length) forwardFiles(files, 'paste');
+    const cd = e.clipboardData;
+    const files = cd ? Array.from(cd.files || []) : [];
+    if (!files.length) return;
+    const text = cd.getData('text/plain') || '';
+    if (text.trim() && (TABLE_HTML.test(cd.getData('text/html') || '') || text.includes('\t'))) return;
+    e.preventDefault();
+    forwardFiles(files, 'paste');
   }
 
   // ===========================================================================
   // Hand-off to AI Studio
   // ===========================================================================
 
+  // Writing text (a send) is remembered, so that text isn't taken back from AI
+  // Studio's box before AI Studio clears it. Clearing the box isn't.
   function writeNative(target, text) {
     writing = true;
-    lastWriteAt = performance.now();
-    lastWritten = text;
+    if (text) { lastWriteAt = performance.now(); lastWritten = text; }
     try {
       if (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT') {
         if (target.value === text) return true;
@@ -1503,19 +1809,26 @@
 
   // While a send is in flight its text is no longer in the box, but it stays in
   // the saved draft until Run has really been pressed.
-  let sending = false, lastSendAt = -Infinity, inFlight = null;
+  let sending = false, lastSendAt = -Infinity, lastSendPath = '', inFlight = null;
   async function send() {
     checkRoute();
     if (sending || !ta) return;
-    const text = ta.value;
-    if (!text.trim()) { setStatus('Nothing to send'); return; }
     const p = getPrompt(true);
     if (!p) { setStatus("Couldn't find AI Studio's prompt box. Your text is kept.", true); return; }
+    // Text that has only just landed in AI Studio's box (dictation…) goes along, rather than being written over.
+    absorbNative(true);
+    const text = ta.value;
+    if (!text.trim()) { setStatus('Nothing to send'); return; }
     const btn = findRunButton(p);
     const state = btn ? runState(btn) : 'run';
-    // 'unknown' with AI Studio's box empty: Run is normally disabled then, so an enabled button is likely Stop.
-    if (state === 'stop' || (state === 'unknown' && !isDisabled(btn) && !readNative(p).trim())) {
+    if (state === 'stop') {
       setStatus('The model is still responding. Your text is kept; send again when it finishes.', true);
+      return;
+    }
+    // 'unknown' with AI Studio's box empty: Run is normally disabled then, so an
+    // enabled button with no Run cue may be Stop. Never press it on a guess.
+    if (state === 'unknown' && !isDisabled(btn) && !readNative(p).trim()) {
+      setStatus("Couldn't tell whether AI Studio's button is Run or Stop, so nothing was sent. Your text is kept: send again when the model has finished, or use AI Studio's box from the ⋯ menu.", true);
       return;
     }
     const path = lastPath;
@@ -1524,7 +1837,9 @@
     try {
       if (!writeNative(p, text)) { setStatus("Couldn't write into AI Studio's box. Your text is kept.", true); return; }
       lastSendAt = performance.now();
-      inFlight = { path, text };
+      lastSendPath = path;
+      forgetAbsorbed(); // dictation after this starts afresh
+      inFlight = { path, pane, text, p, pressed: false };
       ta.value = '';
       resetMeasure();
       onInput();
@@ -1535,8 +1850,15 @@
         restore();
         setStatus('The model is still responding. Your text is kept; send again when it finishes.', true);
       } else if (r === 'key') {
-        await sleep(1500);
-        if (p.isConnected && readNative(p) === text) { // the shortcut didn't send either
+        if (inFlight) inFlight.pressed = true;
+        // Did the shortcut send? AI Studio then empties its box, or a new chat moves
+        // to its own URL. The chat switch that follows treats the text as sent.
+        for (let i = 0; i < 15; i++) {
+          await sleep(100);
+          if (!inFlight || location.pathname !== path || !p.isConnected || readNative(p) !== text) break;
+        }
+        checkRoute();
+        if (inFlight && lastPath === path && p.isConnected && readNative(p) === text) { // the shortcut didn't send either
           writeNative(p, '');
           restore();
           setStatus("Couldn't press Run, so your text is back in the box. Try again, or use AI Studio's box from the ⋯ menu.", true);
@@ -1561,35 +1883,59 @@
 
   // Drafts are keyed by `lastPath`, the chat this script last saw, not by
   // location.pathname, so a save never lands in a chat that's only just opening.
-  // Stored as { text, at }. Only the newest DRAFT_MAX are kept, for DRAFT_DAYS.
-  const DRAFT_MAX = 100, DRAFT_DAYS = 60;
+  // Stored as { text, at } (plus tab and sess for a new chat, see below). Only the
+  // newest DRAFT_MAX are kept, for DRAFT_DAYS, and at most DRAFT_BYTES in all
+  // (chrome.storage.local holds 10 MB).
+  const DRAFT_MAX = 100, DRAFT_DAYS = 60, DRAFT_BYTES = 6 * 1024 * 1024;
   let draftTimer = 0, pendingDraft = null, draftLoading = null;
   // A new chat has no URL of its own, so its draft is kept per tab: two tabs on
   // a new chat each keep theirs. The tab's id lives in sessionStorage, which a
-  // reload keeps and a new tab doesn't.
-  const TAB = (() => {
-    const make = () => Math.random().toString(36).slice(2, 10);
+  // reload keeps and a new tab doesn't. A duplicated tab gets a copy of it too, so
+  // the browser's own id for the tab is kept beside it: a different one means a
+  // copy (or a tab restored after a restart), which then gets an id of its own.
+  const makeTab = () => Math.random().toString(36).slice(2, 10);
+  let TAB = (() => {
     try {
       let id = sessionStorage.getItem('asfTab');
-      if (!id) { id = make(); sessionStorage.setItem('asfTab', id); }
+      if (!id) { id = makeTab(); sessionStorage.setItem('asfTab', id); }
       return id;
-    } catch (_) { return make(); }
+    } catch (_) { return makeTab(); }
   })();
-  const draftKey = (path) => { path = path || lastPath; return 'draft:' + path + (isNewChatPath(path) ? '#' + TAB : ''); };
-  // The browser's id for this tab, saved with new-chat drafts: once no tab has
-  // that id, the draft was left behind by a closed tab.
-  let browserTab = null;
+  // Compare mode keeps a draft per prompt box (see switchPane): the second box's ends in "|pane1".
+  const draftKey = (path, inPane = pane) => {
+    path = path || lastPath;
+    return 'draft:' + path + (isNewChatPath(path) ? '#' + TAB : '') + (inPane > 0 ? '|pane' + inPane : '');
+  };
+  // The browser's id for this tab, and an id for this run of the browser, saved
+  // with new-chat drafts: a draft whose tab is gone, or that's from an earlier run
+  // of the browser (tab ids start over then), was left behind and goes to the next
+  // new chat (see adopt in background.js).
+  let browserTab = null, browserSess = '', tabKnown = false;
+  const tabWaiters = [];
+  const whenTabKnown = (fn) => { if (tabKnown) fn(); else tabWaiters.push(fn); };
   function ask(msg, done) {
     let answered = false;
     const once = (r) => { if (!answered) { answered = true; done(r || {}); } };
+    setTimeout(() => once({}), 3000); // no answer (the background script is gone): go on without
     try { chrome.runtime.sendMessage(msg, (r) => { void chrome.runtime.lastError; once(r); }); } catch (_) { once({}); }
   }
-  ask({ asf: 'tabId' }, (r) => { browserTab = typeof r.tabId === 'number' ? r.tabId : null; });
+  ask({ asf: 'tabId' }, (r) => {
+    browserTab = typeof r.tabId === 'number' ? r.tabId : null;
+    browserSess = typeof r.sess === 'string' ? r.sess : '';
+    safe(() => {
+      if (browserTab === null) return;
+      const of = sessionStorage.getItem('asfTabOf');
+      if (of !== null && of !== String(browserTab)) { TAB = makeTab(); sessionStorage.setItem('asfTab', TAB); }
+      sessionStorage.setItem('asfTabOf', String(browserTab));
+    });
+    tabKnown = true;
+    tabWaiters.splice(0).forEach((fn) => fn());
+  });
   const draftText = (v) => (typeof v === 'string' ? v : v && typeof v.text === 'string' ? v.text : '');
 
   let storageWarnAt = -Infinity;
-  function checkStorage() {
-    const err = safe(() => chrome.runtime.lastError);
+  function checkStorage(err) {
+    if (err === undefined) err = safe(() => chrome.runtime.lastError);
     if (!err || performance.now() - storageWarnAt < 60000) return;
     storageWarnAt = performance.now();
     setStatus(`Couldn't save your draft (${err.message}). Copy anything important before closing the tab.`, true);
@@ -1604,31 +1950,62 @@
     clearTimeout(draftTimer);
     if (!ta) return;
     path = path || lastPath;
-    const key = draftKey(path);
-    const val = inFlight && inFlight.path === path ? join(inFlight.text, ta.value) : ta.value;
+    const val = inFlight && inFlight.path === path && inFlight.pane === pane ? join(inFlight.text, ta.value) : ta.value;
     if (!val && draftLoading === path) return; // that chat's draft is still loading: don't erase it
-    const entry = { text: val, at: Date.now() };
-    if (isNewChatPath(path) && browserTab !== null) entry.tab = browserTab;
-    safe(() => (val
-      ? chrome.storage.local.set({ [key]: entry }, checkStorage)
-      : chrome.storage.local.remove(key, checkStorage)));
+    const newChat = isNewChatPath(path), myPane = pane;
+    const write = (retried) => {
+      const key = draftKey(path, myPane); // the box this text is from, even if the write waited
+      const entry = { text: val, at: Date.now() };
+      if (newChat && browserTab !== null) entry.tab = browserTab;
+      if (newChat && browserSess) entry.sess = browserSess;
+      safe(() => (val
+        ? chrome.storage.local.set({ [key]: entry }, () => {
+          const err = safe(() => chrome.runtime.lastError);
+          // Storage full: drop the oldest drafts, then try once more.
+          if (err && !retried && /quota/i.test(err.message || '')) { pruneDrafts(() => write(true)); return; }
+          checkStorage(err || null);
+        })
+        : chrome.storage.local.remove(key, checkStorage)));
+    };
+    // A new chat's key needs this tab's ids, known a moment after the page loads.
+    if (newChat && !tabKnown) whenTabKnown(() => write(false)); else write(false);
   }
 
-  function loadDraft() {
-    const path = lastPath, key = draftKey(path), newChat = isNewChatPath(path);
+  // `moved`: { from, text }, text just carried over from a new chat that got its
+  // own URL (see onRoute). If this chat already had a draft, it's an existing chat
+  // you went to instead: that text goes back to the new chat's draft.
+  function loadDraft(moved) {
+    const path = lastPath, newChat = isNewChatPath(path), myPane = pane;
+    // Text an earlier copy of this script still had in its box for this chat: newer than the saved draft.
+    let carry = null;
+    if (carried && carried.path === path && (carried.pane || 0) === myPane && typeof carried.text === 'string') carry = carried.text;
+    carried = null;
     draftLoading = path;
-    safe(() => chrome.storage.local.get(newChat ? null : key, (r) => {
-      if (draftLoading === path) draftLoading = null;
-      if (path !== lastPath) return; // moved on to another chat meanwhile
-      const v = draftText(r && r[key]);
-      if (v) { useDraft(v); return; }
-      if (newChat && r) { draftLoading = path; adoptDraft(r, path, key, useDraft); }
-    }));
+    const run = () => {
+      const key = draftKey(path, myPane);
+      safe(() => chrome.storage.local.get(key, (r) => {
+        if (draftLoading === path) draftLoading = null;
+        if (path !== lastPath || myPane !== pane) return; // moved on to another chat (or box) meanwhile
+        const v = carry !== null ? carry : draftText(r && r[key]);
+        if (moved && v && ta) {
+          const fromKey = 'draft:' + moved.from + (isNewChatPath(moved.from) ? '#' + TAB : '');
+          safe(() => chrome.storage.local.set({ [fromKey]: { text: moved.text, at: Date.now(), tab: browserTab, sess: browserSess } }, checkStorage));
+          if (ta.value.startsWith(moved.text)) ta.value = ta.value.slice(moved.text.length).replace(/^\n/, '');
+        }
+        if (v) { useDraft(v); if (carry !== null || moved) saveDraftSoon(); return; }
+        if (moved) saveDraftSoon(); // the text that moved here is this chat's draft now
+        if (newChat) { // none of its own: take one a closed tab left behind
+          draftLoading = path;
+          ask({ asf: 'adopt', key, base: 'draft:' + path }, (a) => useDraft(typeof a.text === 'string' ? a.text : ''));
+        }
+      }));
+    };
+    if (newChat && !tabKnown) whenTabKnown(run); else run();
     function useDraft(v) {
       if (draftLoading === path) draftLoading = null;
-      if (!v || path !== lastPath) return;
+      if (!v || path !== lastPath || myPane !== pane) return;
       if (!ta) { pendingDraft = v; return; }
-      if (ta.value.includes(v)) return;
+      if (ta.value === v || ta.value.startsWith(v + '\n')) return; // already there
       // Text typed since the switch, before the draft arrived, goes after it: neither is lost.
       ta.value = join(v, ta.value);
       resetMeasure();
@@ -1636,37 +2013,26 @@
     }
   }
 
-  // A new chat with no draft of its own takes the newest one a closed tab left on
-  // a new chat (or one saved before drafts were kept per tab). Drafts of tabs
-  // still open are left alone.
-  function adoptDraft(all, path, key, done) {
-    const base = 'draft:' + path;
-    const others = Object.entries(all).filter(([k, v]) => k !== key && (k === base || k.startsWith(base + '#')) && draftText(v));
-    if (!others.length) { done(''); return; }
-    ask({ asf: 'openTabs' }, (r) => {
-      const open = Array.isArray(r.ids) ? new Set(r.ids) : null;
-      const left = ([k, v]) => k === base || (open && typeof v.tab === 'number' && v.tab !== browserTab && !open.has(v.tab));
-      const best = others.filter(left).sort((a, b) => (b[1].at || 0) - (a[1].at || 0))[0];
-      if (!best) { done(''); return; }
-      const text = draftText(best[1]);
-      safe(() => chrome.storage.local.remove(best[0]));
-      const entry = { text, at: Date.now() };
-      if (browserTab !== null) entry.tab = browserTab;
-      safe(() => chrome.storage.local.set({ [key]: entry }, checkStorage));
-      done(text);
-    });
-  }
-
-  function pruneDrafts() {
-    safe(() => chrome.storage.local.get(null, (all) => {
-      if (!all) return;
-      const cutoff = Date.now() - DRAFT_DAYS * 864e5;
+  // Oldest first, drafts go once there are more than DRAFT_MAX, they're older than
+  // DRAFT_DAYS, or all of them together take more than DRAFT_BYTES. This tab's
+  // current draft always stays.
+  function pruneDrafts(done) {
+    const finish = () => { if (typeof done === 'function') done(); };
+    if (!safe(() => { chrome.storage.local.get(null, (all) => {
+      if (!all) { finish(); return; }
+      const cutoff = Date.now() - DRAFT_DAYS * 864e5, mine = draftKey();
       const drafts = Object.keys(all).filter((k) => k.startsWith('draft:'))
-        .map((k) => ({ k, at: (all[k] && all[k].at) || 0 }))
+        .map((k) => ({ k, at: (all[k] && all[k].at) || 0, size: k.length + JSON.stringify(all[k]).length }))
         .sort((a, b) => b.at - a.at);
-      const drop = drafts.filter((d, i) => (i >= DRAFT_MAX || (d.at && d.at < cutoff)) && d.k !== draftKey()).map((d) => d.k);
-      if (drop.length) chrome.storage.local.remove(drop);
-    }));
+      let total = drafts.reduce((n, d) => n + (d.k === mine ? d.size : 0), 0), kept = 0;
+      const drop = [];
+      for (const d of drafts) {
+        if (d.k === mine) continue;
+        if (kept >= DRAFT_MAX - 1 || (d.at && d.at < cutoff) || total + d.size > DRAFT_BYTES) drop.push(d.k);
+        else { kept++; total += d.size; }
+      }
+      if (drop.length) chrome.storage.local.remove(drop, finish); else finish();
+    }); return true; })) finish();
   }
 
   // Leaving or hiding the tab saves the draft now rather than after the usual pause.
@@ -1682,9 +2048,36 @@
   // it and every later turn are shown, until the chat changes.
   let revealTurn = null, revealIdx = -1;
 
+  // A link to a piece of text (#:~:text=…): the browser looks for it as the page
+  // loads, and can't find it in a hidden turn. So the turn that has the text is
+  // shown, with the ones after it, before anything is hidden. Looked for while the
+  // chat loads (when the number of turns changes), for 20 s at most.
+  let linkText = safe(() => {
+    const nav = performance.getEntriesByType('navigation')[0];
+    const m = /:~:text=([^&#]*)/.exec((nav && nav.name) || location.href);
+    if (!m) return '';
+    const parts = m[1].split(',');
+    if (parts.length > 1 && parts[0].endsWith('-')) parts.shift(); // a prefix
+    return decodeURIComponent(parts[0] || '').toLowerCase().trim();
+  }) || '';
+  let linkSearchN = -1;
+  function findLinkedTurn(turns, n) {
+    if (!linkText || n === linkSearchN) return;
+    if (performance.now() - startedAt > 20000) { linkText = ''; return; }
+    linkSearchN = n;
+    for (let i = 0; i < n; i++) {
+      if ((turns[i].textContent || '').toLowerCase().includes(linkText)) {
+        revealTurn = turns[i]; revealIdx = i; linkText = '';
+        if (DEBUG) log('link to text: showing turns from', turns[i]);
+        return;
+      }
+    }
+  }
+
   // How many of the oldest turns to hide.
   function hiddenLimit(turns, n) {
     if (!S.hideOld || showAllOnce || !onChatPage()) return 0;
+    findLinkedTurn(turns, n);
     let limit = Math.max(0, n - Math.max(1, S.keepTurns | 0));
     if (revealTurn) {
       if (turns[revealIdx] !== revealTurn) revealIdx = revealTurn.isConnected ? Array.prototype.indexOf.call(turns, revealTurn) : -1;
@@ -1713,14 +2106,42 @@
     const turns = getTurns();
     const n = turns.length;
     const limit = hiddenLimit(turns, n);
-    // Same count and limit, and the newest hidden turn still marked: nothing changed. AI
-    // Studio can re-render turns without changing the count, so the count alone isn't enough.
-    if (!force && n === lastTurnCount && limit === lastLimit && (limit === 0 || turns[limit - 1].hasAttribute('data-asf-old'))) return;
+    // Same count and limit, and every turn to hide still marked: nothing changed. AI Studio
+    // can re-render any turn without changing the count, so each is checked (an attribute
+    // read per turn, no layout).
+    if (!force && n === lastTurnCount && limit === lastLimit && allMarked(turns, limit)) return;
+    const newlyHidden = limit > markedCount && lastTurnCount >= 0;
+    // Turns hidden above where you're reading would pull the chat up under you: keep
+    // the first shown turn where it is on screen.
+    const anchor = newlyHidden && limit < n ? turns[limit] : null;
+    const anchorTop = anchor ? anchor.getBoundingClientRect().top : 0;
     lastTurnCount = n; lastLimit = limit;
     for (let i = 0; i < n; i++) setOld(turns[i], i < limit);
     markedCount = limit;
-    if (!limit) setFindable(false);
+    if (anchor) keepInPlace(anchor, anchorTop);
+    if (!limit && !frozen.size) setFindable(false);
     updatePill(limit, S.hideOld && onChatPage() ? Math.max(0, n - Math.max(1, S.keepTurns | 0)) : 0);
+  }
+
+  function allMarked(turns, limit) {
+    for (let i = 0; i < limit; i++) if (!turns[i].hasAttribute('data-asf-old')) return false;
+    return true;
+  }
+
+  // Scrolls the chat so `el` is back at `top` (where it was on screen), unless the
+  // browser's scroll anchoring already did, or you're at the bottom following a reply.
+  function keepInPlace(el, top) {
+    if (!el.isConnected) return;
+    const delta = el.getBoundingClientRect().top - top;
+    if (Math.abs(delta) < 1) return;
+    for (let n = el.parentElement; n && n !== document.documentElement; n = n.parentElement) {
+      if (n.scrollHeight <= n.clientHeight + 1) continue;
+      const oy = getComputedStyle(n).overflowY;
+      if (oy !== 'auto' && oy !== 'scroll' && n !== document.scrollingElement) continue;
+      if (n.scrollTop + n.clientHeight >= n.scrollHeight - 2 && delta < 0) return; // at the bottom: stay there
+      n.scrollTop += delta;
+      return;
+    }
   }
 
   // Shows `turn`, a hidden one, and every turn after it. Runs before the scroll or
@@ -1745,12 +2166,23 @@
   // findable one (see content.css) only while find may be open: from Ctrl/Cmd+F,
   // Ctrl/Cmd+G or F3 until the next click or key in the page. The page sees those keys
   // before the browser opens its find bar.
-  const isFindKey = (e) => e.key === 'F3'
-    || ((e.ctrlKey || e.metaKey) && !e.altKey && (e.code === 'KeyF' || e.code === 'KeyG' || /^[fg]$/i.test(e.key || '')));
+  // Matched by the character, so Ctrl+U on a Dvorak keyboard (the F key's position)
+  // isn't find; by position only for layouts without Latin letters. In Firefox, "/"
+  // and "'" outside a text box open Quick Find.
+  const isEditable = (t) => !!t && t.nodeType === 1 && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+  function isFindKey(e) {
+    const k = e.key || '';
+    if (k === 'F3') return true;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      if (/^[fg]$/i.test(k)) return true;
+      return (e.code === 'KeyF' || e.code === 'KeyG') && [...k].length === 1 && /[^\u0000-\u024f]/.test(k);
+    }
+    return IS_FIREFOX && (k === '/' || k === "'") && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditable(e.target);
+  }
   const MODIFIER_KEYS = ['Control', 'Meta', 'Shift', 'Alt', 'AltGraph'];
   let findable = false;
   function setFindable(onOff) {
-    onOff = onOff && markedCount > 0;
+    onOff = onOff && (markedCount > 0 || frozen.size > 0);
     if (onOff === findable) return;
     findable = onOff;
     document.documentElement.toggleAttribute('data-asf-find', onOff);
@@ -1761,6 +2193,112 @@
   }
   on(window, 'keydown', onFindKey, true);
   on(window, 'pointerdown', () => setFindable(false), true);
+  // Focus back in the page from the browser's own UI: the find bar was closed (with its
+  // ✕ or Esc, which the page never sees as a click or key).
+  on(window, 'focus', () => setFindable(false));
+
+  // ===========================================================================
+  // Firefox: off-screen turns frozen
+  // ===========================================================================
+  // Firefox skips layout and painting for off-screen content-visibility: auto turns,
+  // but still restyles everything inside them. So when a style that the whole chat
+  // depends on changes while a reply streams in, Firefox restyles every turn (90 ms a
+  // chunk on 500 turns, in test/bench.mjs). Contents that are display: none aren't
+  // styled at all. So in Firefox, turns well off-screen keep their height and have
+  // their contents taken out ([data-asf-off] and --asf-h; see content.css): 2 ms a
+  // chunk. An IntersectionObserver gives them back 1.5 screens before they scroll into
+  // view. Chrome skips styling off-screen content-visibility: auto turns by itself, so
+  // this is Firefox only, as part of "Skip rendering off-screen turns".
+  // Kept out of it: the last two turns (a reply streams into them), turns hidden by
+  // "Hide older turns", and every turn while find in page may be open (content.css),
+  // so find can search them. Something scrolling into a frozen turn with
+  // scrollIntoView thaws it first (page.js).
+  const FREEZE = IS_FIREFOX;
+  const FREEZE_MIN_TURNS = 6;
+  const frozen = new Set();   // turns frozen now
+  const observed = new Set(); // turns the observer watches
+  let freezeIO = null, freezeRoot = null;
+
+  function freezeTurn(t, h) {
+    t.style.setProperty('--asf-h', `${h}px`);
+    t.setAttribute('data-asf-off', '');
+    frozen.add(t);
+  }
+  function thawTurn(t) {
+    if (!t || (!frozen.has(t) && !t.hasAttribute('data-asf-off'))) return;
+    t.removeAttribute('data-asf-off');
+    t.style.removeProperty('--asf-h');
+    frozen.delete(t);
+  }
+
+  function onFreezeEntries(entries) {
+    if (stopped || !freezeIO) return;
+    const turns = getTurns(), n = turns.length;
+    for (const e of entries) {
+      const t = e.target;
+      if (e.isIntersecting) { thawTurn(t); continue; }
+      if (!t.isConnected || t === turns[n - 1] || t === turns[n - 2] || t.hasAttribute('data-asf-old')) continue;
+      if (!e.rootBounds || e.boundingClientRect.height < 1) continue; // not laid out (hidden): nothing to keep
+      if (freezeRoot && !freezeRoot.contains(t)) continue;
+      freezeTurn(t, e.boundingClientRect.height);
+    }
+  }
+
+  // The element the chat scrolls in: the nearest ancestor with overflow auto or scroll
+  // that does scroll, else the nearest with overflow auto or scroll, else the page.
+  function chatScroller(el) {
+    let first = null;
+    for (let n = el.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      const oy = getComputedStyle(n).overflowY;
+      if (oy !== 'auto' && oy !== 'scroll') continue;
+      if (n.scrollHeight > n.clientHeight + 1) return n;
+      if (!first) first = n;
+    }
+    return first;
+  }
+
+  function stopFreeze() {
+    if (freezeIO) freezeIO.disconnect();
+    freezeIO = null; freezeRoot = null;
+    observed.clear();
+    for (const t of [...frozen]) thawTurn(t);
+    for (const t of document.querySelectorAll('[data-asf-off]')) thawTurn(t); // left by an earlier copy
+  }
+
+  // Run by the upkeep and when settings change: starts or stops freezing, and watches
+  // new turns. A Set lookup per turn, no layout, except when it starts.
+  function syncFreeze() {
+    if (!FREEZE) return;
+    const turns = S.skipOffscreen && onChatPage() ? getTurns() : [];
+    const n = turns.length;
+    if (n < FREEZE_MIN_TURNS) { if (freezeIO || frozen.size) stopFreeze(); return; }
+    // AI Studio re-rendered the chat in another scroll container: start over.
+    if (freezeIO && freezeRoot && (!freezeRoot.isConnected || !freezeRoot.contains(turns[n - 1]))) stopFreeze();
+    if (!freezeIO) {
+      freezeRoot = chatScroller(turns[n - 1]);
+      freezeIO = new IntersectionObserver(onFreezeEntries, { root: freezeRoot, rootMargin: '150% 0px 150% 0px' });
+      if (DEBUG) log('freezing off-screen turns, scrolling in', freezeRoot || 'the page');
+    }
+    for (let i = 0; i < n; i++) {
+      const t = turns[i];
+      if (!observed.has(t)) { observed.add(t); freezeIO.observe(t); }
+    }
+    thawTurn(turns[n - 1]); thawTurn(turns[n - 2]); // a reply streams in here
+    if (observed.size > n) {
+      for (const t of observed) if (!t.isConnected) { freezeIO.unobserve(t); observed.delete(t); frozen.delete(t); }
+    }
+  }
+
+  // page.js: something scrolls to an element inside a frozen turn. Thawed before the
+  // scroll, and drawn at once for a moment, so the scroll lands (as in revealFrom).
+  on(document, 'asf-thaw', (e) => {
+    const t = e.target && e.target.closest && e.target.closest('[data-asf-off]');
+    if (!t) return;
+    thawTurn(t);
+    t.setAttribute('data-asf-jump', '');
+    setTimeout(() => t.removeAttribute('data-asf-jump'), 1000);
+  }, true);
+
 
   // AI Studio's chat navigation (dots at the right edge). If it scrolls with
   // scrollIntoView, page.js covers it. In case it scrolls some other way, a click
@@ -1769,7 +2307,7 @@
   // the turn it most likely stands for.
   const NAV_SEL = 'ms-prompt-scrollbar';
   function onNavClick(e) {
-    if (!markedCount || !e.isTrusted) return;
+    if (!markedCount || !e.isTrusted || (e.type === 'pointerdown' && e.button !== 0)) return; // a right-click opens a menu, not the turn
     const nav = e.target && e.target.closest && e.target.closest(NAV_SEL);
     if (!nav) return;
     // The item: the level between the click and the navigation with the most same-tag siblings.
@@ -1831,11 +2369,20 @@
   function onRoute() {
     const from = lastPath, to = location.pathname;
     pendingDraft = null;
+    // Sent with AI Studio's keyboard shortcut, and now the chat moves (a new chat
+    // getting its own URL) with AI Studio's box emptied: it went through.
+    if (inFlight && inFlight.pressed && inFlight.path === from && (!inFlight.p.isConnected || readNative(inFlight.p) !== inFlight.text)) inFlight = null;
+    let moved = null;
     if (ta) {
-      // A new chat gets its own URL right after it's first sent. Text typed there moves with it.
-      if (isNewChatPath(from) && performance.now() - lastSendAt < 30000 && !inFlight) {
-        if (ta.value) saveDraftNow(to); // an empty box mustn't erase a draft saved for `to`
+      // A new chat gets its own URL right after it's first sent. Text typed there
+      // since moves with it: once, from the new chat that sent, to a chat. Saved
+      // there only after that chat's own draft is read (see loadDraft), so going to
+      // another chat instead can't overwrite its draft.
+      if (isNewChatPath(from) && from === lastSendPath && isChatPath(to) && !isNewChatPath(to)
+        && performance.now() - lastSendAt < 30000 && !inFlight && pane === 0) {
+        lastSendAt = -Infinity;
         safe(() => chrome.storage.local.remove(draftKey(from)));
+        if (ta.value) moved = { from, text: ta.value };
       } else {
         saveDraftNow(from); // each chat keeps its own draft
         ta.value = '';
@@ -1844,19 +2391,21 @@
       }
     }
     lastPath = to;
+    pane = 0; paneEl = null; paneText.clear();
+    growStuck = null;
     bypass = false;
     showAllOnce = false;
     revealTurn = null;
     promptCache = null; chosenPrompt = null;
     unGrow();
     lastTurnCount = -1; lastLimit = -1;
-    nativeSeen = ''; lastAbsorbed = '';
+    nativeSeen = ''; forgetAbsorbed();
     if (fbList) clearFallbackTurns();
     fbProbeAt = -Infinity;
     if (!isChatPath(to)) closePanel(true);
     else if (panelOpen()) { forceLayout(); syncLook(); layout(); } // AI Studio may reuse its box: re-read it anyway
     applySettings();
-    loadDraft();
+    loadDraft(moved);
   }
 
   safe(() => { if (window.navigation) on(window.navigation, 'currententrychange', () => setTimeout(checkRoute, 0)); });
@@ -1898,43 +2447,73 @@
   }, { capture: true, passive: true });
 
   // After the extension is updated, disabled or removed, this copy keeps running
-  // in open tabs but can no longer use extension APIs. Hand back AI Studio's
-  // page as it was, with any unsent text in AI Studio's own box.
-  const alive = () => { try { return !!(chrome.runtime && chrome.runtime.id); } catch (_) { return false; } };
+  // in open tabs but can no longer use extension APIs. If a newer copy has taken
+  // over the page (background.js starts one in open tabs), this one only removes its
+  // own things: the newer copy has its text (see the asf-takeover listener) and sets
+  // the page up itself. Otherwise it hands back AI Studio's page as it was, with any
+  // unsent text in AI Studio's own box.
+  let stopped = false;
   function teardown() {
+    if (stopped) return;
+    stopped = true;
+    const replaced = !isCurrent();
     ac.abort();
     timers.forEach(clearInterval);
+    clearTimeout(draftTimer); clearTimeout(toastTimer); clearTimeout(dragTimer);
     if (boxRO) boxRO.disconnect();
+    if (FREEZE) stopFreeze();
+    setCovered(null);
+    unGrow();
+    for (const n of [root, menu, toast, catcher, launcher, pill, chipTab]) if (n) n.remove();
+    if (window.__asfLoaded && window.__asfLoaded.gen === GEN) window.__asfLoaded = null;
+    if (DEBUG) log(replaced ? 'stopped: a newer copy took over' : 'stopped: the extension was updated, disabled or removed');
+    if (replaced) return;
     safe(() => {
       if (ta && ta.value.trim()) {
         const p = getPrompt(true);
         if (p) writeNative(p, join(readNative(p), ta.value));
       }
     });
-    setCovered(null);
-    unGrow();
-    for (const n of [root, menu, toast, catcher, launcher, pill, chipTab]) if (n) n.remove();
     const html = document.documentElement;
     html.removeAttribute('data-asf-hide');
     html.removeAttribute('data-asf-cv-off');
+    html.removeAttribute('data-asf-freeze');
     html.removeAttribute('data-asf-find');
+    html.removeAttribute('data-asf-gen');
     for (const t of document.querySelectorAll('[data-asf-old], [data-asf-turn], [data-asf-jump]')) { setOld(t, false); t.removeAttribute('data-asf-turn'); t.removeAttribute('data-asf-jump'); }
-    window.__asfLoaded = false;
   }
 
+  // A newer copy of this script started in this page (the extension was updated or
+  // reloaded): this one passes on its unsent text, then steps aside.
+  on(document, 'asf-takeover', () => {
+    if (isCurrent()) return;
+    safe(() => {
+      const text = !ta ? '' : inFlight && inFlight.path === lastPath ? join(inFlight.text, ta.value) : ta.value;
+      if (text.trim()) document.documentElement.setAttribute('data-asf-carry', JSON.stringify({ path: lastPath, pane, text }));
+    });
+    teardown();
+  });
+
   timers.push(setInterval(() => {
-    if (!alive()) { teardown(); return; }
+    if (!alive() || !isCurrent()) { teardown(); return; }
     checkRoute();
+    syncHtmlAttrs();
     if (!nativeTurns.length && S.skipOffscreen) getTurns(); // keep layout-found turns marked
     markTurns(false);
+    syncFreeze();
     if (S.composer && onChatPage()) ensureLauncher();
     if (launcher) launcher.hidden = !S.composer || !onChatPage();
-    if (++tick % 3 === 1) placeLauncher(); // AI Studio's panels open and close; every 3 s is plenty
+    // While a reply streams in, nothing here forces AI Studio's page to lay out
+    // (reading positions would): the ResizeObserver and resize events cover moves then.
+    const streaming = !!runBtn && runBtn.isConnected && isBusy(runBtn);
+    if (++tick % 3 === 1 && !streaming) placeLauncher(); // AI Studio's panels open and close; every 3 s is plenty
     checkTheme();
     if (panelOpen()) {
+      const waitingGrow = !!grown && grown.seq === measureSeq; // still waiting for the card to grow: look again
       // AI Studio may re-render its box (new chat, layout change). Re-attach if so.
       if (!look || !look.p || !look.p.isConnected || !box || !box.isConnected) { syncLook(); layout(); }
-      else scheduleMeasure(!!grown && grown.seq === measureSeq); // still waiting for the card to grow: look again
+      else if (!runBtn || !runBtn.isConnected) currentRun(); // Run swapped for a new button (Run ⇄ Stop): find it
+      else if (!streaming || waitingGrow) scheduleMeasure(waitingGrow);
       absorbNative(false);
       if (runBtn && runBtn.isConnected) noteRunButton(runBtn);
       updateCatcher(); // Run may have turned into Stop, or back
@@ -1963,6 +2542,7 @@
     if (!S.skipOffscreen || typeof Element.prototype.checkVisibility !== 'function') return null;
     let skipped = 0;
     for (const t of turns) {
+      if (t.hasAttribute('data-asf-off')) { skipped++; continue; } // frozen (Firefox)
       if (t.hasAttribute('data-asf-old') || !t.firstElementChild) continue;
       let drawn = false;
       for (let c = t.firstElementChild, i = 0; c && i < 4 && !drawn; c = c.nextElementSibling, i++) {
@@ -1973,14 +2553,14 @@
     return skipped;
   }
 
+  // Read-only: opening the popup changes nothing on the page or in this script.
   safe(() => chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     if (!msg || msg.type !== 'asf-diag') return;
-    const p = getPrompt(true);
-    const rb = p ? findRunButton(p) : null;
+    const p = (look && look.p && look.p.isConnected ? look.p : null) || findPrompt();
+    const rb = p ? findRunButton(p, true) : null;
     const bx = p ? findBox(p) : null;
-    fbProbeAt = -Infinity; // look again now
-    const turns = getTurns();
-    markTurns(false); // the hidden count, up to date
+    const turns = nativeTurns.length ? nativeTurns : fbTurns;
+    const nodes = document.getElementsByTagName('*').length;
     reply({
       chatPage: onChatPage(),
       newChat: isNewChatPath(location.pathname),
@@ -1989,15 +2569,20 @@
       hidden: turns.length ? markedCount : 0,
       skipped: countSkipped(turns),
       turnSource: nativeTurns.length ? TURN_TAG : turns.length ? `found by layout (<${fbTag.toLowerCase()}>)` : null,
-      nodes: document.getElementsByTagName('*').length,
+      nodes,
       prompt: p ? describe(p) : null,
       box: bx && bx !== p ? describe(bx) : null,
       run: rb ? labelOf(rb).slice(0, 40) + (isBusy(rb) ? '  (busy: Stop)' : '') : null,
-      long: isLongChat(),
+      long: turns.length >= S.longTurns || nodes >= S.longNodes,
+      composer: !!S.composer,
+      redirect: S.redirect,
+      open: panelOpen(),
     });
   }));
 
   applySettings();
+  checkTheme(); // the theme as it is now, so the first change is seen as one
   loadDraft();
   setTimeout(pruneDrafts, 5000);
+  if (DEBUG) log('started', { version: safe(() => chrome.runtime.getManifest().version), gen: GEN, carried: !!carried });
 })();

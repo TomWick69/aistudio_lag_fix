@@ -1,5 +1,76 @@
 # Changelog
 
+## 1.5.0
+
+Fixes everything found in an audit of 1.4.0, and the box not showing up in Opera GX and Firefox / Zen.
+
+**Faster in Firefox and Zen**
+
+- **Off-screen turns are frozen.** Firefox skips drawing off-screen turns but still restyles them, so with the default settings the extension didn't help Firefox when a style change hit the whole chat while a reply streamed in (about 90 ms a chunk, with or without it). Now turns far off-screen keep their height and have their contents taken out of the page until they're within 1.5 screens of view: 30 ms → 2 ms a chunk on 500 turns, with no stutters. Scrolling, jumping to a turn and find in page (from the keyboard) still work. Chrome already skips styling off-screen turns, so it's Firefox only.
+- **Firefox is told apart from Chrome correctly.** Chrome now also has the `browser` object the extension used to detect Firefox, so Firefox-only behavior (`/` and `'` opening find) also ran in Chrome.
+
+**The box shows up**
+
+- **Open tabs start using the extension at once.** Chromium browsers (Chrome, Opera, Edge, …) don't add an extension to tabs that are already open when it's installed, updated or reloaded. The old copy in the tab then turned itself off, so there was no ✎ and no box until you refreshed. Now the background script starts it in every open AI Studio tab, and the new copy takes over from the old one with the text you were typing.
+- **Firefox and Zen: the site permission.** Firefox may not let an extension run on a site until you allow it, and 1.3.0 had dropped the line that asks for it. It's back, and if the site still isn't allowed, the toolbar icon shows a red **!** and the popup offers **Allow on aistudio.google.com**.
+- **The popup says why.** **This tab** now says when the box opens by itself (by default only in long chats), and on an AI Studio tab where the extension isn't running it offers **Start it in this tab**, with a hint about Opera's **Allow access to search page results** switch.
+
+**Sending**
+
+- Run and Stop swapped in as new buttons (as Angular does) no longer leave the box clicking a detached button.
+- In a non-English AI Studio, Run is recognized even when it's enabled before the box ever saw it idle (a file attached first), and by its icon or shortcut hint. The learned label is forgotten when the page language changes.
+- Text that had only just landed in AI Studio's box (dictation) is sent along, not left behind.
+- If Run can't be pressed and AI Studio's own shortcut sends, text typed meanwhile is kept, and the sent text doesn't come back as a draft.
+- **Switch to AI Studio's box** waits while a send is in progress.
+
+**Typing and dictation**
+
+- After a send, a new utterance that starts like the last one isn't cut short; a dictation revision replaces the last piece instead of adding to it.
+- Closing and reopening the box quickly takes new text from AI Studio's box each time.
+- Typing over a selection in AI Studio's auto-focused box replaces the selection.
+- IME and dead-key input in AI Studio's box finishes composing before the box opens.
+- On touch screens, tapping AI Studio's box opens the fast box.
+- `Tab` goes to the box's ⋯ button, then AI Studio's toolbar.
+- On a Mac, the toggle is `Ctrl+Option+Q` (`Option+Q` types `œ`), and the tooltips say `Cmd+Enter`.
+- Cells pasted from a spreadsheet arrive as text, not as a picture attachment.
+
+**Drafts**
+
+- After a new chat sends, going to an existing chat within 30 s no longer puts the new chat's text over that chat's draft.
+- Compare mode keeps a separate draft for each prompt box.
+- A duplicated or restored tab gets its own new-chat draft instead of sharing the original's.
+- Two new-chat tabs opening at once can't both take a draft a closed tab left behind.
+- Drafts are kept under 6 MB in all; when storage is full, the oldest are dropped and the save is tried again.
+
+**Layout**
+
+- A System Instructions box, or any prompt box in a dialog, drawer or side panel, is left alone.
+- A card with a max-height or a hidden overflow, or that would push Run out of view, isn't grown: the box covers the chips instead, as before 1.3.1.
+- An empty slot above the text isn't taken for an attachment.
+- A text area with `box-sizing: content-box` no longer makes the card grow too tall.
+- A card with a transparent border gets a visible border on a narrower box.
+- A cancelled file drag gives the box the pointer back at once.
+- The ✎ button appears in place at once, and stays clear of AI Studio's chat navigation.
+- Box heights below 40 px in the popup mean *match AI Studio*; resizing by dragging stays within the window.
+
+**Hidden turns**
+
+- An early turn AI Studio re-renders is hidden again.
+- Showing turns keeps the scroll position when more get hidden at the same time.
+- Find mode ends on a click in the fast box, and when the find bar is closed.
+- `Ctrl+F` is recognized on non-Latin and Dvorak layouts by the character it types, and Firefox's `/` and `'` quick find count.
+- A link to text in a hidden turn (`#:~:text=`) shows that turn.
+- A right-click on AI Studio's navigation no longer shows hidden turns.
+
+**Other**
+
+- Token-count blocking matches only AI Studio's `CountTokens` requests to Google.
+- The popup's number boxes take `0` as their lowest value, not the default.
+- **This tab** (diagnostics) no longer changes anything on the page.
+- The build keeps `dist/chrome` and `dist/firefox` in place, so a browser that has them loaded unpacked doesn't lose them.
+
+**Tests:** checks for all of this (118 in Chrome, 99 in Firefox), with new mock layouts: a System Instructions box, a card with a max-height, an empty slot, a content-box text area, a transparent border, and no prompt box. In Chrome they also reload the extension under an open tab. On 1.4.0, 17 of the 21 new checks in `ONLY=fixes` fail.
+
 ## 1.4.0
 
 Hidden turns stay in reach, the popup counts what's hidden and skipped, and streaming was measured.

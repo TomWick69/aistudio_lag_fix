@@ -15,6 +15,17 @@
 //   compare — compare mode: two prompt boxes side by side, each with its own Run
 //   library — not a chat: a list of saved prompts, no prompt box
 //   heavy — replies with paragraphs and highlighted code (~200 elements each), for test/bench.mjs
+//   sysinstr — a System Instructions box above the chat, an <ms-autosize-textarea> with
+//             AI Studio's real placeholder (no word "system" in it)
+//   clipcard — like chips, but the card has a max-height and clips what's inside
+//   spacer — an empty 4px slot above the text area (where attachments would go)
+//   contentbox — like chips, with a content-box text area (min-height sets its content height)
+//   clearborder — the card's border is transparent
+//   noprompt — a chat page with no prompt box at all
+//
+// Test hooks besides those below: window.replaceRun (Run and Stop are separate
+// <button> elements, swapped as AI Studio's @if does), window.keySends (Ctrl+Enter
+// in the box sends, and a new chat then moves to its own URL).
 //
 // The page uses a strict CSP with Trusted Types, like the real site, and records
 // what it sees in window.stats.
@@ -30,6 +41,7 @@ export function mockPage(variant = 'real', turnCount = 40) {
   if (variant === 'library') return libraryPage();
   if (variant === 'compare') return comparePage(turnCount);
   const de = variant === 'renamed';
+  const chipped = ['chips', 'clipcard', 'contentbox'].includes(variant);
   const turnTag = de ? 'ms-chat-message' : 'ms-chat-turn';
   const L = de ? RUN_LABEL_DE : RUN_LABEL;
   const heavyReply = () => '<b>Model</b>'
@@ -41,6 +53,12 @@ export function mockPage(variant = 'real', turnCount = 40) {
       : `<b>${i % 2 ? 'Model' : 'User'}</b> turn${i}marker ${'lorem ipsum dolor sit amet '.repeat(30)}`}</div></${turnTag}>`).join('');
   const run = `<ms-run-button><button aria-label="${L.idle.split(' ')[0]}"${de ? '' : ' class="run-button"'} disabled>${L.idle}</button></ms-run-button>`;
   const cardBg = variant === 'tinted' ? 'rgba(255,255,255,0.06)' : variant === 'oklch' ? 'oklch(0.3 0 0)' : '#262626';
+  const extraCss = {
+    clipcard: 'ms-prompt-input-wrapper{max-height:170px;overflow:hidden;box-sizing:border-box}',
+    contentbox: 'ms-prompt-input-wrapper textarea{box-sizing:content-box;padding:6px 4px;height:36px}',
+    clearborder: 'ms-prompt-input-wrapper{border:1px solid transparent}',
+    spacer: '.slot{height:4px}',
+  }[variant] || '';
   return `<!doctype html><html><head><meta charset="utf-8"><title>Mock AI Studio</title>
 <style nonce="n0nce">
   body{background:#1b1b1b;color:#e3e3e3;margin:0;font-family:Inter,Arial,sans-serif}
@@ -60,6 +78,9 @@ export function mockPage(variant = 'real', turnCount = 40) {
   ms-run-button button[disabled]{color:#777}
   .chip{display:inline-block;background:#333;border-radius:8px;padding:4px 10px;margin:0 0 8px 4px;font:13px Arial}
   ${variant === 'centered' ? 'ms-prompt-input-wrapper{max-width:600px;margin:0 auto}' : ''}
+  ${extraCss}
+  .sysinstr{display:block;padding:8px 20%}
+  .sysinstr textarea{border:1px solid #444;height:40px}
   ms-autoscroll-container.restyled *{--restyled:1}
   .minimap{position:fixed;right:4px;top:60px;bottom:60px;width:36px;display:flex;flex-direction:column;gap:2px;background:#222}
   .minimap button{flex:1;border:0;background:#2e2e2e;min-height:4px}
@@ -67,18 +88,22 @@ export function mockPage(variant = 'real', turnCount = 40) {
   body.light ms-prompt-input-wrapper{background:#f4f4f4}
   body.light textarea{color:#111}
 </style></head>
-<body><app-root><ms-autoscroll-container>${turns}</ms-autoscroll-container>
-<footer><ms-prompt-input-wrapper>
-  ${variant === 'chips' ? '<div class="chip">report.pdf ✕</div>' : ''}
+<body><app-root>${variant === 'sysinstr' ? '<ms-autosize-textarea class="sysinstr"><textarea placeholder="Optional tone and style instructions for the model"></textarea></ms-autosize-textarea>' : ''}<ms-autoscroll-container>${turns}</ms-autoscroll-container>
+<footer>${variant === 'noprompt' ? '' : `<ms-prompt-input-wrapper>
+  ${chipped ? '<div class="chip">report.pdf ✕</div>' : ''}${variant === 'spacer' ? '<div class="slot"></div>' : ''}
   <div class="row"><textarea aria-label="${de ? 'Etwas eingeben' : 'Type something'}" placeholder="${NATIVE_PLACEHOLDER}"></textarea>${variant === 'side' ? run : ''}</div>
   ${variant === 'side' ? '' : `<div class="toolbar"><button class="ib" id="plus" aria-label="Insert assets">+</button><button class="ib" aria-label="Toggle">◌</button>
     <button class="tools" id="tools">Tools</button><span class="sp"></span><button class="ib" id="mic" aria-label="Dictate">🎤</button>${run}</div>`}
-</ms-prompt-input-wrapper></footer></app-root>
+</ms-prompt-input-wrapper>`}</footer></app-root>
 ${variant === 'minimap' ? '<ms-prompt-scrollbar class="minimap"></ms-prompt-scrollbar>' : ''}
 <script nonce="n0nce">
   // Test hook: switch Run to its Stop state and back, like AI Studio while a reply streams in.
+  // With window.replaceRun, Run and Stop are different <button> elements, swapped as
+  // AI Studio's @if (isGenerating()) { Stop } @else { Run } does.
   window.setBusy = (on) => {
-    const b = document.querySelector('ms-run-button button');
+    let b = document.querySelector('ms-run-button button');
+    if (!b) return;
+    if (window.replaceRun) { const nb = b.cloneNode(false); b.replaceWith(nb); b = nb; }
     const label = on ? ${JSON.stringify(L.busy)} : ${JSON.stringify(L.idle)};
     b.textContent = label; b.setAttribute('aria-label', label.split(' ')[0]);
     if (on) { b.dataset.busy = '1'; b.disabled = false; } else { delete b.dataset.busy; b.disabled = !document.querySelector('ms-prompt-input-wrapper textarea').value.trim(); }
@@ -111,14 +136,21 @@ ${variant === 'minimap' ? '<ms-prompt-scrollbar class="minimap"></ms-prompt-scro
     tick();
   });
   document.addEventListener('keydown', () => stats.pageKeydowns++, true);
-  const ta = document.querySelector('ms-prompt-input-wrapper textarea');
-  const run = document.querySelector('ms-run-button button');
+  const ta = document.querySelector('ms-prompt-input-wrapper textarea') || document.createElement('textarea');
+  const runEl = () => document.querySelector('ms-run-button button') || document.createElement('button');
   // window.lockRun: Run never becomes clickable (to test the fallback when it can't be pressed).
-  ta.addEventListener('input', () => { stats.inputEvents++; setTimeout(() => { run.disabled = !!window.lockRun || !ta.value.trim(); }, 50); });
+  ta.addEventListener('input', () => { stats.inputEvents++; setTimeout(() => { const run = runEl(); if (!run.dataset.busy) run.disabled = !!window.lockRun || !ta.value.trim(); }, 50); });
+  // window.keySends: AI Studio's Ctrl+Enter shortcut sends; a new chat then gets its own URL.
+  ta.addEventListener('keydown', (e) => {
+    if (!window.keySends || e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || !ta.value.trim()) return;
+    stats.sent.push(ta.value);
+    ta.value = '';
+    if (location.pathname.includes('new_chat')) setTimeout(() => history.replaceState({}, '', '/prompts/keysent'), 200);
+  });
   // Files: AI Studio attaches files dropped on its input card or pasted into its box.
   const wrap = document.querySelector('ms-prompt-input-wrapper');
-  wrap.addEventListener('dragover', (e) => e.preventDefault());
-  wrap.addEventListener('drop', (e) => { e.preventDefault(); stats.dropped = [...e.dataTransfer.files].map((f) => f.name); });
+  wrap?.addEventListener('dragover', (e) => e.preventDefault());
+  wrap?.addEventListener('drop', (e) => { e.preventDefault(); stats.dropped = [...e.dataTransfer.files].map((f) => f.name); });
   ta.addEventListener('paste', (e) => { const f = [...((e.clipboardData && e.clipboardData.files) || [])]; if (f.length) stats.pasted = f.map((x) => x.name); });
   document.getElementById('plus')?.addEventListener('click', () => stats.plus++);
   document.getElementById('tools')?.addEventListener('click', () => stats.tools++);
@@ -144,7 +176,10 @@ ${variant === 'minimap' ? '<ms-prompt-scrollbar class="minimap"></ms-prompt-scro
     }
   };
   navSetup();
-  run.addEventListener('click', () => {
+  // Delegated, so it works for a Run button that was swapped for a new one.
+  document.querySelector('ms-run-button')?.addEventListener('click', (e) => {
+    const run = e.target.closest('button');
+    if (!run || run.disabled) return;
     if (run.dataset.busy) { stats.stopped = true; return; }
     stats.sent.push(ta.value);
     ta.value = ''; run.disabled = true;

@@ -33,8 +33,11 @@ Community reports on the same problem: [2M DOM nodes](https://discuss.ai.google.
 1. Download the latest `aistudio-lag-fix-chrome-v*.zip` from Releases and unzip it. Or build it yourself; see [Development](#development).
 2. Open `chrome://extensions` (or `edge://extensions`, `opera://extensions`, …).
 3. Turn on **Developer mode**.
-4. Click **Load unpacked** and select the unzipped folder, or `dist/chrome` if you built it.
-5. Reload any open AI Studio tabs.
+4. Click **Load unpacked** and select the unzipped folder, or `dist/chrome` if you built it. Pick the folder that has `manifest.json` in it, not the repository's root.
+
+AI Studio tabs that are already open start using it at once, with no refresh, also after you update or reload the extension. Text typed in the fast box carries over.
+
+**Opera / Opera GX:** AI Studio is on google.com, and Opera keeps extensions away from Google search sites unless you allow it. If the ✎ button never appears, open `opera://extensions`, click **Details** on AI Studio Lag Fix, and turn on **Allow access to search page results**.
 
 ### Firefox, Zen, LibreWolf
 
@@ -47,28 +50,30 @@ Firefox-based browsers only keep **signed** extensions installed, unless your br
 
   Tested in Zen 1.26b. Regular Firefox release builds ignore this setting. Needs Firefox 140 or newer (ESR 140 included).
 
+**Allow it on AI Studio.** Firefox lets you choose which sites an extension may run on, and may not allow `aistudio.google.com` by itself. If the toolbar icon shows a red **!**, click it and then **Allow on aistudio.google.com**. Or: click the puzzle-piece (Extensions) button, then the ⚙ next to AI Studio Lag Fix, and choose **Always Allow on aistudio.google.com**.
+
 ## Using it
 
-In a long chat (16+ turns by default), clicking, typing or pasting in AI Studio's prompt box opens the fast compose box in the same spot. Its placeholder starts with **"Fast compose"** so you can tell it's active. Anything you had already typed carries over.
+In a long chat (16+ turns, or a page of 40,000+ elements, by default), clicking, typing or pasting in AI Studio's prompt box opens the fast compose box in the same spot. In a short chat it doesn't, since AI Studio's own box is fast there: press `Alt+Q` or click ✎ to open it anyway, or set **Fast compose box** to *always*. Its placeholder starts with **"Fast compose"** so you can tell it's active. Anything you had already typed carries over.
 
 | Action | How |
 |---|---|
 | Send | AI Studio's **Run** button, or `Ctrl+Enter` (`Cmd+Enter` on a Mac). Optionally `Enter` (see Settings) |
-| Hide / show the fast box | `Esc` hides it · `Alt+Q` or the ✎ button toggles it |
-| Move on to AI Studio's toolbar | `Tab` / `Shift+Tab` |
+| Hide / show the fast box | `Esc` hides it · `Alt+Q` (`Ctrl+Option+Q` on a Mac) or the ✎ button toggles it |
+| Move on to the box's ⋯ button, then AI Studio's toolbar | `Tab` / `Shift+Tab` |
 | Resize | Drag the box's top edge · double-click the edge to reset |
 | More options | **⋯** in the top-right corner of the box (on hover): switch to AI Studio's box, reset size, hide |
 
-`Alt+Q` is the key labeled Q on your keyboard. `AltGr+Q` (`@` on German keyboards) and `Option+Q` on a Mac still type their characters.
+`Alt+Q` is the key labeled Q on your keyboard. `AltGr+Q` (`@` on German keyboards) and `Option+Q` on a Mac (`œ`) still type their characters.
 
 Also:
 - **Drafts are saved per chat**, locally in your browser, and come back after a reload.
 - **It won't press Stop for you.** If you send while the model is still responding, your text is kept and you're told to wait. Clicking AI Studio's Stop button yourself still works.
 - **Each chat keeps its own draft** when you switch chats. Text you type in a new chat right after the first send stays when the chat gets its own URL.
 - **Dictation keeps working.** Text that AI Studio puts into its own box, from the mic for example, moves into the fast box once you pause, without being split or repeated.
-- **Files pasted into or dragged onto the box go to AI Studio**, as if the box weren't there. You can also use AI Studio's **+** button.
+- **Files pasted into or dragged onto the box go to AI Studio**, as if the box weren't there. You can also use AI Studio's **+** button. Cells copied from a spreadsheet are pasted as text, without the picture of them that spreadsheets also copy.
 - **The box grows upward** as you type more, just like AI Studio's. With attachments above the text, AI Studio's card grows with it, so they stay in view.
-- **Compare mode:** the fast box covers whichever prompt box you click, and sends with that box's Run button.
+- **Compare mode:** the fast box covers whichever prompt box you click, sends with that box's Run button, and keeps each box's text separate.
 - **Each new-chat tab keeps its own draft.** A draft left in a new chat by a tab you closed comes back in the next new chat you open.
 - **The ✎ button moves aside** if something clickable, like AI Studio's chat minimap, is under it.
 - **Hidden older turns are still in reach.** Click a dot in AI Studio's chat navigation, follow a link, or search with Ctrl+F (`Cmd+F`, F3), and the hidden turn appears with every turn after it. The pill at the top says how many are still hidden and offers **Show all**. Switching chats hides them again.
@@ -81,9 +86,9 @@ Also:
 | Fast compose box | on | When clicking AI Studio's box opens it: *in long chats*, *always* or *never*, plus what counts as long (turns, or page elements: big code replies add many) |
 | Enter sends | off | `Enter` sends and `Shift+Enter` starts a new line, as with AI Studio's own setting |
 | Box size | match AI Studio | Width, height, max height before scrolling, text size, Reset |
-| Skip rendering off-screen turns | on | `content-visibility: auto` on `ms-chat-turn` |
+| Skip rendering off-screen turns | on | `content-visibility: auto` on `ms-chat-turn`; in Firefox, turns far off-screen are also frozen |
 | Hide older turns | off | Keep only the last N turns on screen. Each of your messages and each reply is one turn. Jumping to a hidden turn, or finding text in it, shows it again |
-| Block live token counting | off | Blocks requests whose URL contains `CountTokens`, including token counts for attachments; the token counter goes stale. Stays on across browser restarts and extension updates |
+| Block live token counting | off | Blocks AI Studio's `CountTokens` requests to Google, including token counts for attachments; the token counter goes stale. Stays on across browser restarts and extension updates |
 | This tab | | How many turns are hidden, and how many the browser is skipping because they're off-screen. Also what the extension found on the page, which helps when AI Studio changes |
 
 ## Privacy
@@ -114,7 +119,10 @@ Also:
   - Firefox's find-in-page may not find text in turns that haven't been on screen yet. Chromium browsers find it.
 - **Hidden turns are found by find in page when you open it from the keyboard** (`Ctrl+F`, `Cmd+F`, `F3`). Hidden turns are kept out of the page until then, because keeping them findable all the time costs layout work on every change. If you open find from the browser's menu instead, the extension can't tell, and hidden turns aren't searched: open it with the keyboard, or click **Show all**.
 - **Jumping to a hidden turn depends on how AI Studio's navigation scrolls.** Anything that scrolls with `scrollIntoView`, as AI Studio, links and most table-of-contents scripts do, works. Other scrolling is covered when AI Studio's navigation (`ms-prompt-scrollbar`) has one item per turn; otherwise the turns are shown from a little before the likely one.
-- **In Firefox and Zen, skipping off-screen rendering saves layout but not styling.** Firefox still restyles skipped turns, so a page-wide style change in a long chat stays slow. **Hide older turns** avoids that: Firefox does no work for hidden turns. See [Streaming](#streaming).
+- **Skipping off-screen rendering is applied by a style rule**, so it can't be turned on for some turns and off for others: the trade-offs above apply to every turn. It works with any extension or userstyle that changes how turns look, but one that relies on drawing outside a turn's box, such as a shadow or a badge hanging over the edge, gets clipped. Turn the setting off if you use one.
+- **Blocking token counting also blocks the count for files.** When **Block live token counting** is on, AI Studio can't show how many tokens an attachment uses, and may show an old total. Sending isn't affected.
+- **No fast box over a dialog.** Prompt boxes inside dialogs, drawers and side panels, such as System Instructions, are left alone.
+- **In Firefox and Zen, turns far off-screen are frozen** (see [Streaming](#streaming)). Their text comes back before you scroll to it, and while find in page is open from the keyboard (`Ctrl+F`, `F3`, `/`). If you open find from the browser's menu, or select all and copy, text in frozen turns is left out: scroll to it, or turn off **Skip rendering off-screen turns**.
 
 ## Streaming
 
@@ -122,21 +130,29 @@ Also:
 
 | Chrome | adds text | restyles the chat | frames over 50 ms (restyle) |
 |---|---|---|---|
-| No extension | 0.9 ms | 80.3 ms | 44 (3.6 s of long tasks in 5 s) |
-| Extension, defaults | 0.6 ms | 4.1 ms | 0 |
-| Extension, hide older turns | 0.3 ms | 2.3 ms | 0 |
+| No extension | 0.8 ms | 78.1 ms | 36 (3.6 s of long tasks in 5 s) |
+| Extension, defaults | 0.6 ms | 3.1 ms | 0 |
+| Extension, hide older turns | 0.3 ms | 2.2 ms | 0 |
 
 | Firefox | adds text | restyles the chat | frames over 50 ms (restyle) |
 |---|---|---|---|
-| No extension | 2 ms | 30 ms | 0 |
-| Extension, defaults | 1 ms | 34 ms | 1 |
+| No extension | 2 ms | 30 ms | 2 |
+| Extension, defaults | 1 ms | 2 ms | 0 |
 | Extension, hide older turns | 0 ms | 2 ms | 0 |
+
+Lower is better in every column. Firefox restyles off-screen turns even when it skips drawing them, so there the extension also *freezes* turns far off-screen: each keeps its height, and its contents are taken out of the page until it comes within 1.5 screens of view. Before 1.5.0, the defaults didn't help Firefox in the restyle case (about 90 ms either way).
 
 Firefox measures time in whole milliseconds. Numbers vary from run to run, so compare within one table.
 
 ## Troubleshooting
 
-- **The box doesn't appear or doesn't line up.** Refresh the tab after installing or updating. Then check **This tab** in the popup.
+- **The ✎ button or the box doesn't appear.**
+  - Click the toolbar icon. If it shows **Allow on aistudio.google.com**, the browser hasn't given the extension the site: click it (Firefox, Zen).
+  - **This tab** says when the box opens by itself (**Fast box opens:**). By default that's only in long chats: in a short one, press `Alt+Q` or click ✎.
+  - If the popup says the extension isn't running in the tab, click **Start it in this tab**. In Opera / Opera GX, turn on **Allow access to search page results** for the extension (see [Install](#install)).
+  - Check that only one copy of the extension is loaded on your extensions page. An old unpacked copy pointing at a different folder can fail to load, or fight the new one.
+  - Other extensions that change AI Studio's prompt box can get in the way. Try with them turned off.
+- **The box doesn't line up.** Check **This tab** in the popup.
 - **Debug log:** run `localStorage.asfDebug = 1` in the AI Studio tab's DevTools console and reload.
 - **Selectors to update** are near the top of [`extension/content.js`](extension/content.js):
   - `PROMPT_SPECIFIC` and `PROMPT_GENERIC`
@@ -155,7 +171,7 @@ npm run test:firefox # end-to-end tests in Firefox
 npm run bench        # streaming benchmark in Chrome (bench:firefox for Firefox); see Streaming
 ```
 
-Tests load the built extension into a real browser and drive a mock AI Studio page served at `https://aistudio.google.com/`. The mock uses the same strict CSP and Trusted Types as the real site. It comes in several layouts, including a redesigned, German-language one, to test the fallbacks, compare mode, and a page that isn't a chat. Screenshots go to `test/shots/`. The popup's tests run in Chrome only, because Firefox automation can't open extension pages. In Firefox, the hidden-turns tests run on a copy of the build that hides older turns by default. Firefox gives script-made paste events an empty clipboard, so the paste tests also run in Chrome only.
+Tests load the built extension into a real browser and drive a mock AI Studio page served at `https://aistudio.google.com/`. The mock uses the same strict CSP and Trusted Types as the real site. It comes in several layouts, including a redesigned, German-language one, to test the fallbacks, compare mode, and a page that isn't a chat. Screenshots go to `test/shots/`. The popup's tests run in Chrome only, because Firefox automation can't open extension pages. In Firefox, the hidden-turns tests run on a copy of the build that hides older turns by default. Firefox gives script-made paste events an empty clipboard, so the paste tests also run in Chrome only. So do the tests of drafts in storage, and of the extension reloading under an open tab. `ONLY=fixes node test/e2e.mjs chrome` runs just the checks added for 1.5.0, for trying them on older code.
 
 To use a specific browser binary, set `CHROME_PATH` or `FIREFOX_PATH`. For example, point `FIREFOX_PATH` at `zen.exe` to test in Zen. Otherwise Puppeteer's own browsers are used; install them with `npx puppeteer browsers install chrome` and `npx puppeteer browsers install firefox`.
 
@@ -165,7 +181,8 @@ extension/          the extension itself (load this folder unpacked while develo
   content.js        fast compose box, page tweaks, diagnostics
   page.js           runs in the page's own world: tells content.js when something scrolls to a hidden turn
   content.css       content-visibility rules and the box's styles
-  background.js     keeps token-count blocking on across updates; tells drafts which tabs are open
+  background.js     keeps token-count blocking on across updates; starts the extension in tabs already open;
+                    tells drafts which tabs are open; shows a ! when the browser hasn't allowed the site
   popup.html/.js    settings
   rules.json        optional CountTokens blocking rule
   icons/

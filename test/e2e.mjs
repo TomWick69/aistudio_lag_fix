@@ -39,7 +39,13 @@ function report() {
   console.log(`\n${results.length - failed}/${results.length} passed (${BROWSER})`);
   return failed;
 }
-const watchdog = setTimeout(() => { console.log('TIMEOUT'); report(); process.exit(2); }, 180000);
+// A group of checks that shouldn't stop the run if it throws: the error fails a check instead.
+async function step(fn) {
+  try { await fn(); } catch (e) { check('test step finished', false, e.stack); }
+}
+// ONLY=fixes runs just the checks for the fixes from the 1.4.0 audit (to try them on older code).
+const ONLY = process.env.ONLY || '';
+const watchdog = setTimeout(() => { console.log('TIMEOUT'); report(); process.exit(2); }, 420000);
 
 // ---------------------------------------------------------------- browser
 const launchOptions = BROWSER === 'firefox'
@@ -69,6 +75,8 @@ async function open(page, variant) {
   await page.goto(`https://aistudio.google.com/prompts/${variant}`, { waitUntil: 'load' });
   await page.waitForSelector('#asf-launch', { timeout: 6000 });
 }
+const isOpen = (page) => page.evaluate(() => { const r = document.querySelector('#asf-root'); return !!r && !r.hidden; });
+const setFast = (page, v) => page.evaluate((v) => { const t = document.querySelector('#asf-frame').contentDocument.querySelector('textarea'); t.value = v; t.dispatchEvent(new Event('input')); }, v);
 
 const geom = (page) => page.evaluate(() => {
   const R = (e) => {
@@ -144,6 +152,7 @@ async function hiddenTurnsSuite(page, ext) {
   await page.bringToFront(); // a background tab doesn't render, so IntersectionObserver never reports
   await open(page, 'minimap');
   await sleep(300);
+  const ctrlF = async () => { await page.keyboard.down('Control'); await page.keyboard.press('KeyF'); await page.keyboard.up('Control'); };
   const rehide = async () => { // back to the start: 28 hidden
     for (let i = 0; i < 3 && !((await pillText(page)) || '').startsWith('28 older'); i++) { await page.click('#asf-pill'); await sleep(150); }
   };
@@ -155,7 +164,6 @@ async function hiddenTurnsSuite(page, ext) {
     JSON.stringify(st));
 
   // Ctrl+F: hidden turns get a box find can search, still taking no space. A click ends it.
-  const ctrlF = async () => { await page.keyboard.down('Control'); await page.keyboard.press('KeyF'); await page.keyboard.up('Control'); };
   await ctrlF();
   await sleep(100);
   const finding = await turnState(page);
@@ -177,6 +185,40 @@ async function hiddenTurnsSuite(page, ext) {
   const seen = await ioSeen();
   check('hidden turns: no IntersectionObserver sees them, even at the top of the chat (also while finding)',
     seen[0] === 0 && seen[1] === 0 && seenFinding[0] === 0 && seenFinding[1] === 0, JSON.stringify([seen, seenFinding]));
+
+  // Find mode, started from the fast box, ends with a click in the box (the page never sees that click).
+  const findOn = () => page.evaluate(() => document.documentElement.hasAttribute('data-asf-find'));
+  await altQ(page);
+  await sleep(300);
+  await ctrlF();
+  await sleep(100);
+  const fromBox = await findOn();
+  await page.click('#asf-root');
+  await sleep(100);
+  const afterBoxClick = await findOn();
+  await page.keyboard.press('Escape');
+  await sleep(100);
+  // Closing the find bar with its ✕ gives the page its focus back.
+  await ctrlF();
+  await page.evaluate(() => window.dispatchEvent(new FocusEvent('focus')));
+  const afterFocus = await findOn();
+  // Ctrl+U on a Dvorak keyboard is on the F key: not find.
+  await page.evaluate(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', code: 'KeyF', ctrlKey: true, bubbles: true })));
+  const dvorak = await findOn();
+  check('find mode ends on a click in the fast box, or when the find bar closes; Ctrl+U on Dvorak isn\'t find',
+    fromBox && !afterBoxClick && !afterFocus && !dvorak, JSON.stringify({ fromBox, afterBoxClick, afterFocus, dvorak }));
+
+  // AI Studio re-renders an early turn (a new element, without our marks): it's hidden again.
+  await page.evaluate(() => { const t = document.querySelectorAll('ms-chat-turn')[0]; const n = t.cloneNode(true); n.removeAttribute('data-asf-old'); n.removeAttribute('hidden'); t.replaceWith(n); });
+  await sleep(1300); // the 1 s upkeep
+  st = await turnState(page);
+  check('hidden turns: an early turn AI Studio re-renders is hidden again', st.marked === 28 && st.firstShown === 28, JSON.stringify(st));
+
+  // A right-click on the navigation opens a menu; it doesn't jump.
+  await page.click('ms-prompt-scrollbar button:nth-child(5)', { button: 'right' });
+  await sleep(200);
+  st = await turnState(page);
+  check('hidden turns: a right-click on AI Studio\'s navigation shows nothing', st.marked === 28, JSON.stringify(st));
 
   if (ext) {
     await page.bringToFront();
@@ -225,6 +267,17 @@ async function hiddenTurnsSuite(page, ext) {
   st = await turnState(page);
   check('hidden turns: a link into one shows it ("beforematch", as with Ctrl+F) and lands on it',
     st.firstShown === 15 && st.untilFound === 15 && (await at(15)), JSON.stringify({ ...st, top: await turnTop(page, 15) }));
+
+  // A link to a piece of text in a hidden turn (#:~:text=), opened as a page: the turn is shown.
+  if (BROWSER === 'chrome') {
+    await page.goto('https://aistudio.google.com/prompts/minimap-text#:~:text=turn17marker', { waitUntil: 'load' });
+    await page.waitForSelector('#asf-launch');
+    await sleep(1500);
+    st = await turnState(page);
+    check('hidden turns: a link to text in one (#:~:text=) shows it', st.firstShown === 17, JSON.stringify(st));
+    await open(page, 'minimap');
+    await sleep(300);
+  }
 
   // Find in page. Firefox's window.find works like Ctrl+F; Chrome's doesn't reveal
   // hidden="until-found" (only real Ctrl+F does), so the link test above stands in for it.
@@ -308,6 +361,436 @@ async function hiddenTurnsSuite(page, ext) {
   }
 }
 
+// ---------------------------------------------------------------- Firefox: off-screen turns frozen
+// Firefox restyles off-screen content-visibility: auto turns anyway, so there turns far
+// off-screen keep their height and have their contents taken out. Chrome doesn't need it.
+async function freezeSuite(page) {
+  await page.bringToFront();
+  await open(page, 'freeze');
+  await page.evaluate(() => { const sc = document.querySelector('ms-autoscroll-container'); sc.scrollTop = sc.scrollHeight; });
+  await sleep(1600); // the upkeep starts it, then the observer reports
+  const frozenState = () => page.evaluate(() => {
+    const turns = [...document.querySelectorAll('ms-chat-turn')];
+    const off = turns.filter((t) => t.hasAttribute('data-asf-off'));
+    return {
+      total: turns.length,
+      off: off.length,
+      lastTwoOff: turns.slice(-2).some((t) => t.hasAttribute('data-asf-off')),
+      // a frozen turn is exactly as tall as it was, and its contents aren't styled or drawn
+      heightsKept: off.every((t) => Math.abs(t.getBoundingClientRect().height - parseFloat(t.style.getPropertyValue('--asf-h'))) < 0.5),
+      contentsOut: off.every((t) => getComputedStyle(t.firstElementChild).display === 'none'),
+      firstOff: turns[0].hasAttribute('data-asf-off'),
+    };
+  });
+  let st = await frozenState();
+  if (BROWSER === 'chrome') {
+    check('Chrome: no turn is frozen (it skips styling off-screen turns by itself)', st.off === 0, JSON.stringify(st));
+    return;
+  }
+  check('Firefox: turns far off-screen are frozen, keeping their height; the last two never are',
+    st.off >= 10 && st.off < st.total - 2 && !st.lastTwoOff && st.heightsKept && st.contentsOut && st.firstOff, JSON.stringify(st));
+
+  // Scrolling up gives them back before they're on screen.
+  await page.evaluate(() => { document.querySelector('ms-autoscroll-container').scrollTop = 0; });
+  await sleep(400);
+  const top = await page.evaluate(() => {
+    const t = document.querySelector('#turn-0');
+    return { off: t.hasAttribute('data-asf-off'), shown: getComputedStyle(t.firstElementChild).display !== 'none', last: document.querySelector('ms-chat-turn:last-of-type').hasAttribute('data-asf-off') };
+  });
+  check('Firefox: scrolling up gives frozen turns back (and freezes the ones now far below, except the last two)', !top.off && top.shown && !top.last, JSON.stringify(top));
+
+  // Something scrolls straight to text inside a frozen turn (AI Studio's navigation, a link).
+  await page.evaluate(() => { const sc = document.querySelector('ms-autoscroll-container'); sc.scrollTop = sc.scrollHeight; });
+  await sleep(600);
+  const jump = await page.evaluate(() => {
+    const t = document.querySelector('#turn-3');
+    const wasOff = t.hasAttribute('data-asf-off');
+    t.firstElementChild.scrollIntoView({ block: 'start' });
+    const sc = document.querySelector('ms-autoscroll-container').getBoundingClientRect();
+    const r = t.firstElementChild.getBoundingClientRect();
+    return { wasOff, off: t.hasAttribute('data-asf-off'), top: Math.round(r.top - sc.top), h: Math.round(r.height) };
+  });
+  check('Firefox: scrollIntoView to text in a frozen turn lands on it', jump.wasOff && !jump.off && Math.abs(jump.top) < 30 && jump.h > 20, JSON.stringify(jump));
+
+  // Find in page searches every turn: frozen ones get their contents back while find may be open.
+  await page.evaluate(() => { const sc = document.querySelector('ms-autoscroll-container'); sc.scrollTop = sc.scrollHeight; });
+  await sleep(600);
+  await page.mouse.click(5, 5);
+  await page.keyboard.down('Control'); await page.keyboard.press('KeyF'); await page.keyboard.up('Control');
+  await sleep(100);
+  const find = await page.evaluate(() => {
+    const off = [...document.querySelectorAll('ms-chat-turn[data-asf-off]')];
+    return { off: off.length, finding: document.documentElement.hasAttribute('data-asf-find'), shown: off.every((t) => getComputedStyle(t.firstElementChild).display !== 'none'), found: (getSelection().removeAllRanges(), window.find('turn2marker', false, false, true)), found30: window.find('turn30marker', false, false, true) };
+  });
+  await page.keyboard.press('Escape');
+  await page.mouse.click(5, 5);
+  check('Firefox: with find open (Ctrl+F), frozen turns can be searched', find.off > 0 && find.finding && find.shown && find.found, JSON.stringify(find));
+}
+
+// ---------------------------------------------------------------- fixes from the 1.4.0 audit
+// `ext`: an extension page (Chrome) for storage and settings; null in Firefox.
+// `mockTab`: opens another tab serving the mock.
+async function fixesSuite(page, ext, mockTab) {
+  await page.bringToFront();
+  const openAt = (p, path) => open(p, path);
+  const selectAll = async (p) => { await p.keyboard.down('Control'); await p.keyboard.press('KeyA'); await p.keyboard.up('Control'); };
+  let g, st;
+
+  // Angular swaps Run and Stop as separate <button> elements: the box keeps working with the new one.
+  await step(async () => {
+    await openAt(page, 'swap-run');
+    await page.evaluate(() => { window.replaceRun = true; });
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(250);
+    await page.keyboard.type('swap test');
+    await page.evaluate(() => setBusy(true));
+    await sleep(1300);
+    g = await geom(page);
+    await page.mouse.click(g.run.cx, g.run.cy);
+    await sleep(300);
+    const stopped = (await stats(page)).stopped === true && (await fast(page)) === 'swap test';
+    await page.evaluate(() => { setBusy(false); delete window.stats.stopped; });
+    await sleep(1300);
+    g = await geom(page);
+    await page.mouse.click(g.run.cx, g.run.cy);
+    await sleep(900);
+    st = await stats(page);
+    check('Run and Stop swapped as new buttons: Stop can be clicked, and Run sends the box\'s text', stopped && st.sent[0] === 'swap test' && (await fast(page)) === '', JSON.stringify({ stopped, sent: st.sent }));
+  });
+
+  // Another language, a file already attached: Run is enabled though AI Studio's box is empty.
+  await step(async () => {
+    await openAt(page, 'renamed-attached');
+    await page.evaluate(() => { document.querySelector('ms-run-button button').disabled = false; });
+    await sleep(1500); // the upkeep finds the turns by layout
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(250);
+    await page.keyboard.type('mit Anhang');
+    await ctrlEnter(page);
+    await sleep(900);
+    st = await stats(page);
+    check('non-English UI with a file attached first: Run is still recognized, and the text is sent', st.sent[0] === 'mit Anhang' && !st.stopped, JSON.stringify({ sent: st.sent, toast: await toast(page) }));
+  });
+
+  // A System Instructions box made of the same <ms-autosize-textarea> as the prompt.
+  await step(async () => {
+    await openAt(page, 'sysinstr');
+    await page.click('.sysinstr textarea');
+    await sleep(250);
+    const siOpen = await isOpen(page);
+    await page.keyboard.type('be brief');
+    const siVal = await page.$eval('.sysinstr textarea', (e) => e.value);
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(250);
+    g = await geom(page);
+    check('a System Instructions box is left alone, and the prompt box still opens the fast box over itself',
+      !siOpen && siVal === 'be brief' && g.open && near(g.root.left, g.card.left) && near(g.root.bottom, g.nat.bottom), JSON.stringify({ siOpen, siVal, root: g.root, card: g.card }));
+    await page.keyboard.press('Escape');
+  });
+
+  // Dictation and sending.
+  await step(async () => {
+    await openAt(page, 'tinted-dictation');
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(250);
+    await setNative(page, 'hello');
+    await sleep(2300);
+    const d0 = await fast(page);
+    await page.click('#asf-root');
+    await ctrlEnter(page);
+    await sleep(900);
+    await setNative(page, 'hello world');
+    await sleep(2300);
+    const d1 = await fast(page);
+    await setNative(page, 'Hello world, how are you');
+    await sleep(2300);
+    const d2 = await fast(page);
+    check('dictation: after a send, a new utterance starting like the last one is taken whole; a revision replaces it',
+      d0 === 'hello' && d1 === 'hello world' && d2 === 'Hello world, how are you', JSON.stringify([d0, d1, d2]));
+    await page.click('#asf-root');
+    await setNative(page, 'just dictated');
+    await ctrlEnter(page);
+    await sleep(900);
+    st = await stats(page);
+    const lastSent = st.sent[st.sent.length - 1] || '';
+    check('sending takes along text that had only just landed in AI Studio\'s box', lastSent.includes('Hello world, how are you') && lastSent.includes('just dictated') && (await native(page)) === '', JSON.stringify(st.sent));
+  });
+
+  // Closed and opened again quickly, with new text in AI Studio's box each time.
+  await step(async () => {
+    await page.keyboard.press('Escape');
+    await sleep(100);
+    await setNative(page, 'one');
+    await altQ(page);
+    await sleep(100);
+    await page.keyboard.press('Escape');
+    await setNative(page, 'two');
+    await altQ(page);
+    await sleep(200);
+    const quick = await fast(page);
+    check('reopened right away: text in AI Studio\'s box is taken each time', /one\s+two$/.test(quick) && (await native(page)) === '', JSON.stringify(quick));
+  });
+
+  // Typing over a selection in AI Studio's auto-focused box replaces it.
+  await step(async () => {
+    await setFast(page, '');
+    await page.keyboard.press('Escape');
+    await sleep(100);
+    await page.evaluate(() => { const n = document.querySelector('ms-prompt-input-wrapper textarea'); n.value = 'hello world'; n.focus(); n.setSelectionRange(6, 11); });
+    await page.keyboard.type('X');
+    await sleep(200);
+    check('typing over a selection in AI Studio\'s auto-focused box replaces it', (await fast(page)) === 'hello X', JSON.stringify(await fast(page)));
+  });
+
+  // A new chat sends, and you go to an existing chat within 30 s: its draft is safe.
+  await step(async () => {
+    await openAt(page, 'existing-chat');
+    await altQ(page);
+    await sleep(300);
+    await setFast(page, '');
+    await page.keyboard.type('existing draft');
+    await sleep(700);
+    await nav(page, '/prompts/new_chat');
+    await sleep(800);
+    await page.click('#asf-root');
+    await selectAll(page);
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('first');
+    await ctrlEnter(page);
+    await sleep(900);
+    await page.keyboard.type('scratch');
+    await sleep(200);
+    await nav(page, '/prompts/existing-chat');
+    await sleep(1000);
+    const there = await fast(page);
+    await nav(page, '/prompts/new_chat');
+    await sleep(1000);
+    const back = await fast(page);
+    check('after a new chat sends, going to an existing chat keeps that chat\'s draft, and the new chat keeps its text',
+      there === 'existing draft' && back === 'scratch', JSON.stringify({ there, back }));
+  });
+
+  // Run can't be pressed, AI Studio's Ctrl+Enter sends, and the new chat gets its URL meanwhile.
+  await step(async () => {
+    await selectAll(page);
+    await page.keyboard.press('Backspace');
+    await page.evaluate(() => { window.keySends = true; window.lockRun = true; });
+    await page.keyboard.type('by key');
+    await ctrlEnter(page);
+    await sleep(500);
+    await page.keyboard.type('next one');
+    await sleep(5500);
+    st = await stats(page);
+    const keyPath = await page.evaluate(() => location.pathname);
+    const afterKey = await fast(page);
+    await page.evaluate(() => { window.keySends = false; window.lockRun = false; });
+    await nav(page, '/prompts/new_chat');
+    await sleep(1000);
+    const newAgain = await fast(page);
+    check('sent with AI Studio\'s shortcut as the new chat gets its URL: text typed meanwhile stays, the sent text doesn\'t come back',
+      st.sent.includes('by key') && keyPath === '/prompts/keysent' && afterKey === 'next one' && !newAgain.includes('by key'), JSON.stringify({ sent: st.sent, keyPath, afterKey, newAgain }));
+  });
+
+  // Compare mode: each prompt box keeps its own text.
+  await step(async () => {
+    await openAt(page, 'compare-drafts');
+    const side = async (s) => { await page.click(`[data-side="${s}"] textarea`); await sleep(300); };
+    await side('left');
+    await page.keyboard.type('left text');
+    await side('right');
+    const r1 = await fast(page);
+    await page.keyboard.type('right text');
+    await side('left');
+    const l2 = await fast(page);
+    await sleep(600);
+    await page.reload({ waitUntil: 'load' });
+    await page.waitForSelector('#asf-launch');
+    await side('right');
+    const r2 = await fast(page);
+    await side('left');
+    const l3 = await fast(page);
+    check('compare mode: each prompt box keeps its own text and draft, and nothing is sent',
+      r1 === '' && l2 === 'left text' && r2 === 'right text' && l3 === 'left text' && (await stats(page)).sent.length === 0, JSON.stringify({ r1, l2, r2, l3 }));
+  });
+
+  // A card with a max-height clips its text area rather than grow.
+  await step(async () => {
+    await openAt(page, 'clipcard');
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(250);
+    await page.keyboard.type('line\n'.repeat(9) + 'line');
+    await sleep(2200);
+    g = await geom(page);
+    const minH = await page.evaluate(() => document.querySelector('ms-prompt-input-wrapper textarea').style.minHeight);
+    const tab = await page.evaluate(() => !!document.querySelector('#asf-chiptab:not([hidden])'));
+    check('a card that can\'t grow (max-height): AI Studio\'s box is put back, Run stays in view, the box says it covers the chip',
+      minH === '' && g.run.bottom <= g.card.bottom + 0.5 && g.root.height > 150 && tab, JSON.stringify({ minH, run: g.run.bottom, card: g.card.bottom, h: g.root.height, tab }));
+  });
+
+  // An empty slot above the text area isn't an attachment.
+  await step(async () => {
+    await openAt(page, 'spacer');
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(250);
+    g = await geom(page);
+    const flush = near(g.root.top, g.card.top) && g.radius[0] === g.radius[1];
+    await page.keyboard.type('line\n'.repeat(7) + 'line');
+    await sleep(600);
+    g = await geom(page);
+    const minH = await page.evaluate(() => document.querySelector('ms-prompt-input-wrapper textarea').style.minHeight);
+    check('an empty slot above the text: the box covers the card from its top edge, and grows over it as usual',
+      flush && minH === '' && g.root.top < g.card.top - 80, JSON.stringify({ flush, minH, top: g.root.top, card: g.card.top }));
+  });
+
+  // A content-box text area: AI Studio's card grows by just what the text needs.
+  await step(async () => {
+    await openAt(page, 'contentbox');
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(250);
+    await page.keyboard.type('line\n'.repeat(7) + 'line');
+    await sleep(900);
+    g = await geom(page);
+    check('a content-box text area: the card grows just enough, the chip sits right above the box',
+      g.root.top >= g.chip.bottom - 0.5 && g.root.top - g.chip.bottom < 4, JSON.stringify({ top: g.root.top, chip: g.chip.bottom }));
+    await page.keyboard.press('Escape');
+  });
+
+  // No prompt box on the page: the box floats, with its own send button.
+  await step(async () => {
+    await openAt(page, 'noprompt');
+    await altQ(page);
+    await sleep(300);
+    const fl = await page.evaluate(() => { const r = document.querySelector('#asf-root'); return { floating: r.hasAttribute('data-floating'), send: getComputedStyle(r.querySelector('.asf-send')).display }; });
+    await page.keyboard.type('afloat');
+    await page.click('#asf-root .asf-send');
+    await sleep(300);
+    check('no prompt box found: the box floats with its own ↑ button, and a send keeps the text', fl.floating && fl.send === 'flex' && (await fast(page)) === 'afloat' && /Couldn't find/.test((await toast(page)) || ''), JSON.stringify({ ...fl, toast: await toast(page) }));
+    await page.keyboard.press('Escape');
+  });
+
+  if (!ext) return;
+
+  // ---- Chrome only: these need an extension page ----
+
+  // A transparent card border: a narrower box draws a border you can see.
+  await step(async () => {
+    await ext.evaluate(() => chrome.storage.sync.set({ boxWidth: 80 }));
+    await openAt(page, 'clearborder');
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(300);
+    const border = await page.evaluate(() => getComputedStyle(document.querySelector('#asf-root')).borderTopColor);
+    await ext.evaluate(() => chrome.storage.sync.set({ boxWidth: 100 }));
+    check('a card with a transparent border: a narrower box still draws a visible border', border !== 'rgba(0, 0, 0, 0)', border);
+    await page.keyboard.press('Escape');
+  });
+
+  // Two new-chat tabs open at once, with one draft a closed tab left behind: only one takes it.
+  await step(async () => {
+    await ext.evaluate(async () => {
+      const all = await chrome.storage.local.get(null);
+      await chrome.storage.local.remove(Object.keys(all).filter((k) => k.startsWith('draft:/prompts/new_chat')));
+      await chrome.storage.local.set({ 'draft:/prompts/new_chat#closed1': { text: 'left behind', at: Date.now(), tab: 987654, sess: 'an-earlier-run' } });
+    });
+    const pair = [await mockTab(), await mockTab()];
+    await Promise.all(pair.map((t) => t.goto('https://aistudio.google.com/prompts/new_chat', { waitUntil: 'load' })));
+    await sleep(1200);
+    const got = [];
+    for (const t of pair) { await t.bringToFront(); await altQ(t); await sleep(300); got.push(await fast(t)); }
+    check('two new chats opened together: a left-behind draft goes to one of them, not both', got.filter((v) => v === 'left behind').length === 1 && got.includes(''), JSON.stringify(got));
+
+    // A duplicated tab (same sessionStorage) keeps its own new-chat draft.
+    const [a] = pair;
+    await a.bringToFront();
+    await setFast(a, '');
+    await a.click('#asf-root');
+    await a.keyboard.type('dup A');
+    await sleep(700);
+    const ids = await a.evaluate(() => ({ tab: sessionStorage.getItem('asfTab'), of: sessionStorage.getItem('asfTabOf') }));
+    const dup = await mockTab();
+    await dup.evaluateOnNewDocument((ids) => { if (!sessionStorage.getItem('asfTabOf')) { sessionStorage.setItem('asfTab', ids.tab); sessionStorage.setItem('asfTabOf', ids.of); } }, ids);
+    await dup.goto('https://aistudio.google.com/prompts/new_chat', { waitUntil: 'load' });
+    await dup.waitForSelector('#asf-launch');
+    await sleep(500);
+    await altQ(dup);
+    await sleep(300);
+    const dupStart = await fast(dup);
+    await dup.keyboard.type('dup B');
+    await sleep(700);
+    await a.bringToFront();
+    await a.reload({ waitUntil: 'load' });
+    await a.waitForSelector('#asf-launch');
+    await sleep(500);
+    await altQ(a);
+    await sleep(300);
+    const aAfter = await fast(a);
+    check('a duplicated tab gets its own new-chat draft; the original keeps its own', dupStart === '' && aAfter === 'dup A', JSON.stringify({ ids, dupStart, aAfter }));
+    for (const t of [...pair, dup]) await t.close();
+    await page.bringToFront();
+  });
+
+  // Storage nearly full of huge drafts: the oldest go.
+  await step(async () => {
+    await ext.evaluate(async () => {
+      const big = 'x'.repeat(1024 * 1024), o = {};
+      for (let i = 0; i < 8; i++) o['draft:/prompts/big' + i] = { text: big, at: Date.now() - (i + 1) * 60000 };
+      await chrome.storage.local.set(o);
+    });
+    await openAt(page, 'prune');
+    await sleep(5600); // drafts are pruned 5 s after a page loads
+    const bytes = await ext.evaluate(() => chrome.storage.local.getBytesInUse(null));
+    check('drafts are kept under 6 MB in all, the oldest dropped first', bytes <= 6.3 * 1024 * 1024 && bytes > 4 * 1024 * 1024, bytes);
+    await ext.evaluate(async () => { const all = await chrome.storage.local.get(null); await chrome.storage.local.remove(Object.keys(all).filter((k) => k.startsWith('draft:/prompts/big'))); });
+  });
+
+  // Popup: 0 typed into a number box means its lowest value, not the default.
+  await step(async () => {
+    const popup = await browser.newPage();
+    await popup.goto(ext.url());
+    await popup.evaluate(() => { const e = document.getElementById('longTurns'); e.value = '0'; e.dispatchEvent(new Event('change')); });
+    await sleep(200);
+    const lt = await popup.evaluate(() => new Promise((r) => chrome.storage.sync.get('longTurns', (s) => r(s.longTurns))));
+    await popup.evaluate(() => chrome.storage.sync.set({ longTurns: 16 }));
+    await popup.close();
+    check('popup: 0 in a number box is taken as its lowest value', lt === 1, lt);
+    await page.bringToFront();
+  });
+}
+
+// The extension reloaded or updated while AI Studio is open (Chrome only: it needs an
+// extension page). Chrome doesn't start content scripts in open tabs by itself.
+async function reloadSuite(page, extId) {
+  await page.bringToFront();
+  await open(page, 'reload-me');
+  await altQ(page);
+  await sleep(300);
+  await page.keyboard.type('typed before');
+  await sleep(700); // saved as the draft
+  await page.keyboard.type(' the reload'); // not saved yet
+  const gen0 = await page.evaluate(() => document.documentElement.getAttribute('data-asf-gen'));
+  // As the Reload button on the extensions page does. (chrome.runtime.reload() doesn't
+  // bring back an extension loaded from the command line, and without developer mode
+  // Chrome for Testing turns a reloaded unpacked extension off.)
+  const mgr = await browser.newPage();
+  await mgr.goto('chrome://extensions');
+  await sleep(300);
+  await mgr.evaluate(() => new Promise((r) => chrome.developerPrivate.updateProfileConfiguration({ inDeveloperMode: true }, r)));
+  await mgr.evaluate((id) => new Promise((r) => chrome.developerPrivate.reload(id, { failQuietly: true }, r)), extId);
+  await mgr.close();
+  await sleep(3000);
+  await page.bringToFront();
+  const st = await page.evaluate(() => ({
+    gen: document.documentElement.getAttribute('data-asf-gen'),
+    launchers: document.querySelectorAll('#asf-launch').length,
+    cv: getComputedStyle(document.querySelector('ms-chat-turn')).contentVisibility,
+  }));
+  await altQ(page);
+  await sleep(400);
+  const text = await isOpen(page) ? await fast(page) : null;
+  const roots = await page.evaluate(() => document.querySelectorAll('#asf-root').length);
+  check('the extension reloaded with AI Studio open: it starts again in the tab at once, with the unsent text, once',
+    st.gen && st.gen !== gen0 && st.launchers === 1 && roots === 1 && st.cv === 'auto' && text === 'typed before the reload', JSON.stringify({ gen0, ...st, roots, text }));
+}
+
 // ---------------------------------------------------------------- tests
 let exitCode = 0;
 try {
@@ -323,13 +806,15 @@ try {
     t.on('request', (req) => {
       const url = req.url();
       if (!url.startsWith('https://aistudio.google.com/')) return req.continue();
-      const variant = ['side', 'chips', 'renamed', 'tinted', 'oklch', 'centered', 'minimap', 'compare', 'library'].find((v) => url.includes(v)) || 'real';
+      const variant = ['side', 'chips', 'renamed', 'tinted', 'oklch', 'centered', 'minimap', 'compare', 'library',
+        'sysinstr', 'clipcard', 'spacer', 'contentbox', 'clearborder', 'noprompt'].find((v) => url.includes(v)) || 'real';
       req.respond({ status: 200, contentType: 'text/html', headers: { 'content-security-policy': CSP }, body: mockPage(variant) });
     });
     return t;
   };
   const page = await mockTab();
 
+  if (!ONLY) { // the whole run; ONLY=fixes skips to the checks for the 1.4.0 audit's fixes
   // ---- Page performance CSS ----
   await open(page, 'real');
   const cv = await page.evaluate(() => [document.documentElement.hasAttribute('data-asf-cv-off'), getComputedStyle(document.querySelector('ms-chat-turn')).contentVisibility]);
@@ -411,8 +896,10 @@ try {
   check('Alt+Q in the box closes it, and Alt+Q opens it again', closedByAltQ && (await geom(page)).open, JSON.stringify({ closedByAltQ }));
   await page.click('#asf-root');
   await page.keyboard.press('Tab');
+  const tab1 = await page.evaluate(() => document.activeElement && document.activeElement.className);
+  await page.keyboard.press('Tab');
   const tabTo = await page.evaluate(() => document.activeElement && document.activeElement.id);
-  check('Tab moves on to AI Studio\'s toolbar', tabTo === 'plus', tabTo);
+  check('Tab moves on to the box\'s ⋯ button, then AI Studio\'s toolbar', tab1 === 'asf-more' && tabTo === 'plus', JSON.stringify([tab1, tabTo]));
 
   // ---- Select-all + replace shrinks too ----
   await page.click('#asf-root');
@@ -440,13 +927,33 @@ try {
     const through = root.hasAttribute('data-drag-through');
     const drop = new DragEvent('drop', { dataTransfer: withFile('a.png'), bubbles: true, cancelable: true });
     fta.dispatchEvent(drop);
+    const after = root.hasAttribute('data-drag-through');
+    // A drag cancelled with Esc: the box takes the pointer back at once, not 1.5 s later.
+    fta.dispatchEvent(new DragEvent('dragover', { dataTransfer: withFile('c.png'), bubbles: true, cancelable: true }));
+    const again = root.hasAttribute('data-drag-through');
+    window.dispatchEvent(new DragEvent('dragend', { bubbles: true }));
+    const cancelled = root.hasAttribute('data-drag-through');
     // (Firefox gives made-up paste events an empty clipboard, so this part only runs for real in Chrome.)
-    fta.dispatchEvent(new ClipboardEvent('paste', { clipboardData: withFile('b.png'), bubbles: true, cancelable: true }));
-    return { through, after: root.hasAttribute('data-drag-through'), prevented: drop.defaultPrevented, dropped: stats.dropped, pasted: stats.pasted, value: fta.value };
+    const paste = new ClipboardEvent('paste', { clipboardData: withFile('b.png'), bubbles: true, cancelable: true });
+    fta.dispatchEvent(paste);
+    const pasted = stats.pasted;
+    stats.pasted = undefined;
+    // Cells copied from a spreadsheet: text, plus a picture of the cells. The text is what's meant.
+    const cells = withFile('cells.png');
+    cells.setData('text/plain', 'a\tb\nc\td');
+    cells.setData('text/html', '<table><tr><td>a</td><td>b</td></tr></table>');
+    const cellPaste = new ClipboardEvent('paste', { clipboardData: cells, bubbles: true, cancelable: true });
+    fta.dispatchEvent(cellPaste);
+    return { through, after, again, cancelled, prevented: drop.defaultPrevented, dropped: stats.dropped, pasted, pastePrevented: paste.defaultPrevented,
+      cellsPrevented: cellPaste.defaultPrevented, cellsForwarded: stats.pasted, value: fta.value };
   });
   check('a file dragged over the box: the box lets it through to AI Studio', files.through && !files.after, JSON.stringify(files));
   check('a file dropped on the box goes to AI Studio; the editor and its text survive', files.prevented && JSON.stringify(files.dropped) === '["a.png"]' && files.value === 'dictated words', JSON.stringify(files));
-  if (BROWSER === 'chrome') check('a file pasted into the box goes to AI Studio', JSON.stringify(files.pasted) === '["b.png"]', JSON.stringify(files.pasted));
+  check('a cancelled file drag gives the box the pointer back at once', files.again && !files.cancelled, JSON.stringify(files));
+  if (BROWSER === 'chrome') {
+    check('a file pasted into the box goes to AI Studio, and nothing is pasted in the box', JSON.stringify(files.pasted) === '["b.png"]' && files.pastePrevented, JSON.stringify(files));
+    check('spreadsheet cells pasted (text plus a picture of them): the text is pasted, the picture isn\'t attached', !files.cellsPrevented && files.cellsForwarded === undefined, JSON.stringify(files));
+  }
 
   // ---- Model still responding ----
   await page.evaluate(() => setBusy(true));
@@ -465,7 +972,12 @@ try {
   await page.evaluate(() => { window.lockRun = true; });
   await page.click('#asf-root');
   await ctrlEnter(page);
-  await sleep(6300); // 4 s waiting for Run, the shortcut, then 1.5 s to see whether it sent
+  await sleep(1000);
+  // Mid-send, "Switch to AI Studio's box" would add to the text being sent: it waits.
+  await page.evaluate(() => { document.querySelector('#asf-root .asf-more').click(); document.querySelector('#asf-menu .asf-item').click(); });
+  const midSend = { toast: await toast(page), native: await native(page), open: await isOpen(page) };
+  check('"Switch to AI Studio\'s box" while sending: refused, AI Studio\'s box holds only the text being sent', /Sending/.test(midSend.toast || '') && midSend.native === 'dictated words' && midSend.open, JSON.stringify(midSend));
+  await sleep(5300); // 4 s waiting for Run, the shortcut, then 1.5 s to see whether it sent
   check('if Run can\'t be pressed, the text comes back to the box', (await fast(page)) === 'dictated words' && (await native(page)) === '' && /Couldn't press Run/.test(await toast(page) || ''), JSON.stringify({ fast: await fast(page), native: await native(page), toast: await toast(page) }));
   await page.evaluate(() => { window.lockRun = false; });
 
@@ -868,6 +1380,12 @@ try {
   const libBox = await page.evaluate(() => !!document.querySelector('#asf-root:not([hidden])'));
   check('library page: no rows taken for chat turns, no ✎, no Alt+Q box', lib.marked === 0 && !lib.launcher && !libBox, JSON.stringify({ ...lib, libBox }));
 
+  await freezeSuite(page);
+  if (BROWSER === 'firefox') await fixesSuite(page, null, mockTab); // before the copy that hides older turns
+  } // !ONLY
+  if (ONLY && BROWSER === 'firefox') await fixesSuite(page, null, mockTab);
+  if (!ONLY) {
+
   // Firefox automation can't open extension pages to change a setting, so the
   // hidden-turns tests run on a copy of the build that hides older turns by default.
   if (BROWSER === 'firefox') {
@@ -882,6 +1400,20 @@ try {
     await hiddenTurnsSuite(page, null);
     fs.rmSync(copy, { recursive: true, force: true });
   }
+
+  } // !ONLY
+
+  // The fixes from the 1.4.0 audit (Chrome; Firefox runs them above). Last, as they leave drafts behind.
+  if (BROWSER === 'chrome') {
+    const ext = await browser.newPage();
+    await ext.goto(`chrome-extension://${extId}/popup.html`);
+    await ext.evaluate(() => chrome.storage.sync.set({ hideOld: false }));
+    await fixesSuite(page, ext, mockTab);
+    await ext.close();
+  }
+
+  // Last: the extension reloads under the open tab.
+  if (BROWSER === 'chrome') await reloadSuite(page, extId);
 
   // __bidi_args errors come from Puppeteer's own WebDriver BiDi plumbing in Firefox, not from the extension.
   // ERR_BLOCKED_BY_CLIENT: the CountTokens request the blocking test blocks on purpose.

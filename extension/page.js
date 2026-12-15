@@ -7,7 +7,10 @@
 // extension's table of contents), this first tells content.js, which shows that
 // turn and the ones after it. The scroll then lands where it should.
 //
-// It costs one attribute check per call while no turns are hidden, and adds no
+// In Firefox, turns far off-screen are also frozen (see content.js): their contents
+// are taken out of the page. Scrolling into one tells content.js to thaw it first.
+//
+// It costs one or two attribute checks per call while no turns are hidden, and adds no
 // listeners or timers. It doesn't read or change anything else on the page.
 (() => {
   'use strict';
@@ -21,9 +24,15 @@
     const orig = desc.value;
     const wrapped = {
       [name](...args) {
-        if (document.documentElement.hasAttribute('data-asf-hide') && typeof this.closest === 'function') {
+        const html = document.documentElement;
+        if (html.hasAttribute('data-asf-hide') && typeof this.closest === 'function') {
           const turn = this.closest('[data-asf-old]');
           if (turn) turn.dispatchEvent(new CustomEvent('asf-reveal')); // content.js handles it before the scroll
+        }
+        // Firefox: turns far off-screen are frozen, their contents taken out of the page.
+        if (html.hasAttribute('data-asf-freeze') && typeof this.closest === 'function') {
+          const turn = this.closest('[data-asf-off]');
+          if (turn) this.dispatchEvent(new CustomEvent('asf-thaw', { bubbles: true }));
         }
         return orig.apply(this, args);
       },
