@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1
+
+- **Restored tabs after a browser restart:** the background script now also starts the extension in open AI Studio tabs on browser startup (`runtime.onStartup`), when a restored or snoozed tab finishes loading (`tabs.onUpdated`), and when you switch to a restored tab (`tabs.onActivated`). Previously, Opera GX (unpacked) and Firefox / Zen could restore an AI Studio tab without running the content script until you manually refreshed it or clicked **Start it in this tab**. Concurrent start calls on the same tab now share a single run.
+- **Multi-account URLs:** chat pages under `/u/<n>/prompts/…` are now recognized alongside `/prompts/…` and `/app/prompts/…`.
+
 ## 1.7.0
 
 Fixes everything found in a bug hunt of 1.6.0 before store publication (18 bugs, store-review risks, and smaller items).

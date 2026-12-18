@@ -1,9 +1,10 @@
 // Lag Fix for Google AI Studio: background script.
 //
 // 1. Starts the extension in AI Studio tabs that were already open when it was
-//    installed, updated, reloaded or given access to the site. Chrome, Opera and
-//    other Chromium browsers don't do that on their own, so until the page was
-//    refreshed, the box and ✎ didn't appear (and an updated copy's old one went away).
+//    installed, updated, reloaded, given access to the site, or restored after a
+//    browser restart (and when a snoozed/unloaded tab wakes up). Chromium and
+//    Firefox/Zen can leave open or restored tabs without the content script until
+//    a manual refresh; starting it here avoids that.
 // 2. Says when the extension can't run on AI Studio: Firefox and its forks may
 //    install it without access to the site. The toolbar button then shows "!", and
 //    the popup has a button to allow it.
@@ -17,6 +18,7 @@
 
 const RULESET = 'block_counttokens';
 const SITE = 'https://aistudio.google.com/*';
+const onAIStudio = (tab) => !!tab && typeof tab.url === 'string' && tab.url.startsWith('https://aistudio.google.com/');
 
 function applyBlocking() {
   chrome.storage.sync.get({ blockCount: false }, (s) => {
@@ -47,35 +49,89 @@ async function showAccess() {
 
 // Starts the extension in one tab, unless it already runs there. Resolves with
 // 'running', 'started', or an error message (no access, or the browser refused).
-async function startIn(tabId) {
-  const target = { tabId };
-  try {
-    const [probe] = await chrome.scripting.executeScript({
-      target,
-      func: () => { const c = window.__asfLoaded; try { return !!(c && typeof c === 'object' && c.alive()); } catch (_) { return false; } },
-    });
-    if (probe && probe.result) return 'running';
-    await chrome.scripting.insertCSS({ target, files: ['content.css'] });
-    await chrome.scripting.executeScript({ target, files: ['page.js'], world: 'MAIN' });
-    await chrome.scripting.executeScript({ target, files: ['content.js'] });
-    return 'started';
-  } catch (err) {
-    return String((err && err.message) || err);
-  }
+// Concurrent calls for the same tab share one run, so startup/activation/update
+// events never double-inject.
+const starting = new Map();
+function startIn(tabId) {
+  if (starting.has(tabId)) return starting.get(tabId);
+  const p = (async () => {
+    const target = { tabId };
+    try {
+      const [probe] = await chrome.scripting.executeScript({
+        target,
+        func: () => { const c = window.__asfLoaded; try { return !!(c && typeof c === 'object' && c.alive()); } catch (_) { return false; } },
+      });
+      if (probe && probe.result) return 'running';
+      await chrome.scripting.insertCSS({ target, files: ['content.css'] });
+      await chrome.scripting.executeScript({ target, files: ['page.js'], world: 'MAIN' });
+      await chrome.scripting.executeScript({ target, files: ['content.js'] });
+      return 'started';
+    } catch (err) {
+      return String((err && err.message) || err);
+    } finally {
+      starting.delete(tabId);
+    }
+  })();
+  starting.set(tabId, p);
+  return p;
+}
+
+const pendingStarts = new Map();
+function ensureTab(tabId, delay = 0) {
+  if (tabId == null) return;
+  clearTimeout(pendingStarts.get(tabId));
+  const run = async () => {
+    pendingStarts.delete(tabId);
+    if (!(await hasAccess())) return;
+    let tab = null;
+    try { tab = await chrome.tabs.get(tabId); } catch (_) { return; }
+    if (!onAIStudio(tab) || tab.discarded || tab.status !== 'complete') return;
+    await startIn(tabId);
+  };
+  if (delay > 0) pendingStarts.set(tabId, setTimeout(run, delay));
+  else run();
 }
 
 async function startInOpenTabs() {
   if (!(await showAccess())) return;
   let tabs = [];
   try { tabs = await chrome.tabs.query({ url: SITE }); } catch (_) { return; }
-  for (const t of tabs) if (t.id != null && !t.discarded) await startIn(t.id);
+  for (const t of tabs) if (t.id != null && !t.discarded && t.status !== 'loading' && t.status !== 'unloaded') await startIn(t.id);
 }
 
 chrome.runtime.onInstalled.addListener(() => { applyBlocking(); startInOpenTabs(); });
-chrome.runtime.onStartup.addListener(() => { applyBlocking(); showAccess(); });
+chrome.runtime.onStartup.addListener(() => { applyBlocking(); startInOpenTabs(); });
 if (chrome.permissions && chrome.permissions.onAdded) {
   chrome.permissions.onAdded.addListener(() => startInOpenTabs());
   chrome.permissions.onRemoved.addListener(() => showAccess());
+}
+
+// Restored, snoozed or lazily loaded tabs (after a browser restart, or Opera/Zen
+// tab unloading) can miss manifest content-script injection, and onStartup doesn't
+// fire when the browser stayed running in the background or when a tab wakes later.
+// Without the "tabs" permission, tab.url is only visible for aistudio.google.com,
+// so every other tab is ignored at once.
+if (chrome.tabs && chrome.tabs.onUpdated) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+    if (!onAIStudio(tab) || tab.discarded) return;
+    if (changeInfo.status === 'complete' || (changeInfo.discarded === false && tab.status === 'complete')) {
+      // Brief delay so manifest document_idle injection runs first on normal loads.
+      ensureTab(tabId, 250);
+    }
+  });
+}
+if (chrome.tabs && chrome.tabs.onActivated) {
+  chrome.tabs.onActivated.addListener(({ tabId }) => {
+    Promise.resolve().then(() => chrome.tabs.get(tabId)).then((tab) => {
+      if (onAIStudio(tab) && !tab.discarded && tab.status === 'complete') ensureTab(tabId, 150);
+    }, () => {});
+  });
+}
+if (chrome.tabs && chrome.tabs.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    clearTimeout(pendingStarts.get(tabId));
+    pendingStarts.delete(tabId);
+  });
 }
 
 // ---- New-chat drafts ----

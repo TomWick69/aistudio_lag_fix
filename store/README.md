@@ -65,7 +65,7 @@ Removes typing lag in long Google AI Studio chats, by giving the prompt a lightw
 
 - **Permission justifications:**
   - **storage:** `Saves the user's settings, and unsent text typed in the compose box (drafts) so it survives a reload. Stored only in the browser.`
-  - **scripting:** `Starts the extension in Google AI Studio tabs that were already open when it was installed or updated, so the user doesn't have to reload them, and hands over any text the user was typing so nothing is lost. Also used by the popup's "Start it in this tab" button when the browser didn't start it. Only injects the extension's own packaged files (content.js, page.js, content.css), only on aistudio.google.com.`
+  - **scripting:** `Starts the extension in Google AI Studio tabs that were already open when it was installed, updated, or restored after a browser restart, so the user doesn't have to reload them, and hands over any text the user was typing so nothing is lost. Also used by the popup's "Start it in this tab" button when the browser didn't start it. Only injects the extension's own packaged files (content.js, page.js, content.css), only on aistudio.google.com.`
   - **declarativeNetRequest:** `An optional setting (off by default) blocks Google AI Studio's CountTokens requests, which re-send the whole conversation on each edit and slow the page down. Uses a static rule packaged with the extension.`
   - **Host permission (https://aistudio.google.com/\*):** `The extension only works on Google AI Studio: its content script adds the compose box to that site. It runs nowhere else.`
 - **Are you using remote code?** No.

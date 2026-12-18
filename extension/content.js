@@ -132,10 +132,10 @@
   let bypass = false;      // "Switch to AI Studio's box" clicked (resets when the fast box reopens)
   let lastPath = location.pathname; // the chat this script is set up for (see onRoute)
 
-  // Chats live at /prompts/<id> (older links: /app/prompts/<id>). Everything else
-  // (library, API keys, apps, settings…) is left alone.
-  const isNewChatPath = (path) => /\/new_chat\b/.test(path) || /^\/(app\/)?prompts\/?$/.test(path);
-  const isChatPath = (path) => /^\/(app\/)?prompts\//.test(path);
+  // Chats live at /prompts/<id> (older links: /app/prompts/<id>; multi-account:
+  // /u/1/prompts/<id>). Everything else (library, API keys, apps, settings…) is left alone.
+  const isNewChatPath = (path) => /\/new_chat\b/.test(path) || /^\/(?:u\/\d+\/)?(?:app\/)?prompts\/?$/.test(path);
+  const isChatPath = (path) => /^\/(?:u\/\d+\/)?(?:app\/)?prompts\//.test(path);
   const onChatPage = () => isChatPath(location.pathname);
 
   // The page-wide switches on <html>. Also re-applied by the upkeep, in case an

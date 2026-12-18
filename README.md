@@ -112,7 +112,7 @@ Full policy: [PRIVACY.md](PRIVACY.md).
 - **One small script runs in the page's own world** ([`extension/page.js`](extension/page.js)), so it can see when something scrolls to a hidden turn. It reads nothing else and sends nothing anywhere.
 - **Permissions:**
   - `storage`, for settings and drafts.
-  - `scripting`, to start the extension in AI Studio tabs already open when it's installed or updated.
+  - `scripting`, to start the extension in AI Studio tabs already open when it's installed, updated, or restored after a browser restart.
   - `declarativeNetRequest`, only for the optional token-count blocking.
   - Access to `https://aistudio.google.com/*` only.
   - No `tabs` permission. The background script reads only tab ids, to tell whether the tab that left a new-chat draft is still open.

@@ -1,6 +1,6 @@
 # Privacy policy: Lag Fix for Google AI Studio™
 
-*Effective December 15, 2026. Updated for version 1.7.0.*
+*Effective December 15, 2026. Updated for version 1.7.1.*
 
 Lag Fix for Google AI Studio™ ("the extension") is a browser extension that removes typing lag in long Google AI Studio chats. It doesn't collect, transmit, sell or share any data.
 
@@ -36,7 +36,7 @@ Only on `https://aistudio.google.com/*`.
 ## Permissions
 
 - **storage:** settings and drafts, as above.
-- **scripting:** to start the extension in AI Studio tabs that are already open when it's installed or updated (keeping any text you were typing), and for the popup's **Start it in this tab** button.
+- **scripting:** to start the extension in AI Studio tabs that are already open when it's installed, updated, or restored after a browser restart (keeping any text you were typing), and for the popup's **Start it in this tab** button.
 - **declarativeNetRequest:** only for the optional token-count blocking.
 - **Access to aistudio.google.com:** the only site the extension works on.
 

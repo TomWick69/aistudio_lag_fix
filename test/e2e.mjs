@@ -1024,6 +1024,83 @@ async function bugHuntSuite(page, ext, mockTab) {
   await ext.evaluate(async () => { const all = await chrome.storage.local.get(null); await chrome.storage.local.remove(Object.keys(all).filter((k) => /^draft:\/prompts\/(compare|suffix|repeat|hidden-run|tall-box)/.test(k))); });
 }
 
+// ---------------------------------------------------------------- restored tabs & multi-account URLs
+// Simulates a restored / un-snoozed tab whose manifest content script was missed on
+// browser restart, plus multi-account chat URLs (/u/<n>/prompts/...).
+async function restoreSuite(page, ext, mockTab) {
+  await page.bringToFront();
+
+  // A tab where the content script isn't running (missed injection on browser restore /
+  // tab wake-up): switching to it starts the extension automatically.
+  await step(async () => {
+    const t = await mockTab();
+    await t.bringToFront();
+    await open(t, 'restore-activate');
+    // Cleanly tear down the running copy so the tab matches one that missed manifest injection.
+    await t.evaluate(() => {
+      document.documentElement.setAttribute('data-asf-gen', 'external-teardown');
+      document.dispatchEvent(new Event('asf-takeover'));
+      document.documentElement.removeAttribute('data-asf-gen');
+    });
+    await sleep(200);
+    const gone = await t.evaluate(() => !document.querySelector('#asf-launch'));
+    await page.bringToFront();
+    await sleep(150);
+    await t.bringToFront();
+    const back = !!(await t.waitForSelector('#asf-launch', { timeout: 2500 }).catch(() => null));
+    let opened = false, launchers = 0;
+    if (back) {
+      await t.click('ms-prompt-input-wrapper textarea');
+      await sleep(250);
+      opened = await isOpen(t);
+      launchers = await t.evaluate(() => document.querySelectorAll('#asf-launch').length);
+    }
+    check('restored tab missing the content script: switching to it starts the extension and the box opens',
+      gone && back && opened && launchers === 1, JSON.stringify({ gone, back, opened, launchers }));
+    await t.close();
+    await page.bringToFront();
+  });
+
+  // Multi-account URL (/u/1/prompts/<id>): treated as a chat page.
+  await step(async () => {
+    await page.goto('https://aistudio.google.com/u/1/prompts/multi-acct', { waitUntil: 'load' });
+    const hasLauncher = !!(await page.waitForSelector('#asf-launch:not([hidden])', { timeout: 2000 }).catch(() => null));
+    await page.click('ms-prompt-input-wrapper textarea');
+    await sleep(250);
+    const opened = await isOpen(page);
+    check('multi-account chat URL (/u/1/prompts/...): ✎ appears and clicking the prompt opens the fast box',
+      hasLauncher && opened, JSON.stringify({ hasLauncher, opened }));
+    if (opened) await page.keyboard.press('Escape');
+  });
+
+  if (!ext) return;
+
+  // Concurrent startIn calls on the same tab (e.g. startup + activation + popup) share one run.
+  await step(async () => {
+    const t = await mockTab();
+    await t.goto('https://aistudio.google.com/prompts/concurrent-start', { waitUntil: 'load' });
+    await t.waitForSelector('#asf-launch', { timeout: 6000 });
+    await t.evaluate(() => {
+      document.documentElement.setAttribute('data-asf-gen', 'external-teardown');
+      document.dispatchEvent(new Event('asf-takeover'));
+      document.documentElement.removeAttribute('data-asf-gen');
+    });
+    await sleep(150);
+    const res = await ext.evaluate(async () => {
+      const tabs = await chrome.tabs.query({ url: 'https://aistudio.google.com/prompts/concurrent-start' });
+      const id = tabs[0] && tabs[0].id;
+      if (!id) return null;
+      return Promise.all([1, 2, 3].map(() => new Promise((r) => chrome.runtime.sendMessage({ asf: 'start', tabId: id }, (x) => r(x && x.result)))));
+    });
+    await sleep(300);
+    const launchers = await t.evaluate(() => document.querySelectorAll('#asf-launch').length);
+    check('concurrent start requests on one tab start a single copy',
+      Array.isArray(res) && res.every((x) => x === 'started' || x === 'running') && launchers === 1, JSON.stringify({ res, launchers }));
+    await t.close();
+    await page.bringToFront();
+  });
+}
+
 // The extension reloaded or updated while AI Studio is open (Chrome only: it needs an
 // extension page). Chrome doesn't start content scripts in open tabs by itself.
 async function reloadSuite(page, extId) {
@@ -1668,6 +1745,17 @@ try {
     if (ext) await ext.close();
   }
 
+  // Restored tabs and multi-account URLs (both browsers; concurrent start check in Chrome).
+  if (!ONLY || ONLY === 'restore') {
+    const ext = BROWSER === 'chrome' ? await browser.newPage() : null;
+    if (ext) {
+      await ext.goto(`chrome-extension://${extId}/popup.html`);
+      await ext.evaluate(() => chrome.storage.sync.set({ hideOld: false }));
+    }
+    await restoreSuite(page, ext, mockTab);
+    if (ext) await ext.close();
+  }
+
   if (!ONLY) {
 
   // Firefox automation can't open extension pages to change a setting, so the
@@ -1688,7 +1776,7 @@ try {
   } // !ONLY
 
   // The fixes from the 1.4.0 audit (Chrome; Firefox runs them above). Last, as they leave drafts behind.
-  if (BROWSER === 'chrome' && ONLY !== 'bughunt') {
+  if (BROWSER === 'chrome' && (!ONLY || ONLY === 'fixes')) {
     const ext = await browser.newPage();
     await ext.goto(`chrome-extension://${extId}/popup.html`);
     await ext.evaluate(() => chrome.storage.sync.set({ hideOld: false }));
@@ -1697,7 +1785,7 @@ try {
   }
 
   // Last: the extension reloads under the open tab.
-  if (BROWSER === 'chrome' && ONLY !== 'bughunt') await reloadSuite(page, extId);
+  if (BROWSER === 'chrome' && (!ONLY || ONLY === 'fixes')) await reloadSuite(page, extId);
 
   // __bidi_args errors come from Puppeteer's own WebDriver BiDi plumbing in Firefox, not from the extension.
   // ERR_BLOCKED_BY_CLIENT: the CountTokens request the blocking test blocks on purpose.

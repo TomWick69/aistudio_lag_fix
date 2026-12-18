@@ -1,6 +1,6 @@
 {
   "name": "aistudio-lag-fix",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "private": true,
   "description": "Browser extension that removes typing lag in long Google AI Studio chats.",
   "license": "MIT",

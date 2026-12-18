@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Lag Fix for Google AI Studio™",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Lag-free typing in long Google AI Studio chats: a fast compose box over the prompt, plus off-screen render skipping.",
   "homepage_url": "https://github.com/TomWick69/aistudio_lag_fix",
   "icons": {
